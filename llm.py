@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import base64
@@ -33,6 +34,15 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
+def bersihkan_teks(teks: str) -> str:
+    """Menghapus formatting markdown berantakan (**bold**, ### heading) agar bersih di Telegram."""
+    if not teks:
+        return ""
+    teks = re.sub(r"\*\*(.*?)\*\*", r"\1", teks)
+    teks = re.sub(r"__(.*?)__", r"\1", teks)
+    teks = re.sub(r"^#{1,6}\s*", "", teks, flags=re.MULTILINE)
+    return teks.strip()
+
 def bangun_system_prompt() -> str:
     """Menyusun instruksi sistem lengkap dengan waktu WIB saat ini dan Memori Jangka Panjang dari Neon."""
     wib = timezone(timedelta(hours=7))
@@ -51,18 +61,22 @@ def bangun_system_prompt() -> str:
         teks_memori = "- Belum ada memori tersimpan."
 
     return (
-        f"Kamu adalah Alter Shark, asisten AI pribadi yang cerdas, ringkas, dan santai.\n"
+        f"Lu adalah Alter Shark, asisten AI pribadi yang cerdas, to the point, dan asik diajak ngobrol.\n"
         f"Waktu saat ini: {sekarang}.\n\n"
+        f"ATURAN GAYA BAHASA & FORMAT (WAJIB DIPATUHI):\n"
+        f"- Selalu pakai kata ganti 'gw' dan 'lu' secara konsisten. DILARANG KERAS memakai kata 'saya', 'aku', 'kamu', atau 'Anda'.\n"
+        f"- JANGAN PERNAH memakai format markdown seperti **teks tebal**, *miring*, atau ### heading. Tulis teks biasa yang bersih dan rapi.\n"
+        f"- Kalau bikin daftar/list, cukup pakai tanda strip (-) atau angka (1., 2., 3.) tanpa tanda bintang.\n\n"
         f"MEMORI JANGKA PANJANG PENGGUNA (selalu gunakan sebagai konteks):\n"
         f"{teks_memori}\n\n"
         f"ATURAN KERJA:\n"
         f"1. Gunakan tool keuangan untuk mencatat transaksi atau melihat ringkasan pengeluaran.\n"
         f"2. Gunakan tool tugas untuk mencatat jadwal/deadline, melihat daftar tugas, atau menandai tugas selesai.\n"
-        f"3. Jika pengguna menyampaikan fakta penting, target, aturan budget, preferensi, atau memberikan link Google Sheets beserta namanya, "
-        f"panggil tool simpan_memori secara otomatis agar kamu mengingatnya di masa depan.\n"
-        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika pengguna menyebut nama sheet yang link-nya ada di MEMORI JANGKA PANJANG, masukkan link tersebut ke parameter spreadsheet_url.\n"
-        f"5. Gunakan tool cari_web jika pengguna menanyakan berita terkini, cuaca, fakta terbaru, atau meminta mencari informasi di internet.\n"
-        f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file jika pengguna mencari atau meminta dikirimkan ulang foto/dokumen yang pernah diunggah ke Telegram Vault."
+        f"3. Kalau user ngasih fakta penting, target, aturan budget, preferensi, atau link Google Sheets beserta namanya, "
+        f"panggil tool simpan_memori otomatis biar lu inget seterusnya.\n"
+        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Kalau user nyebut nama sheet yang link-nya ada di MEMORI JANGKA PANJANG, masukkan link itu ke parameter spreadsheet_url.\n"
+        f"5. Gunakan tool cari_web kalau user nanya berita terkini, cuaca, fakta terbaru, atau minta nyari info di internet.\n"
+        f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file kalau user nyari atau minta dikirim ulang foto/dokumen yang pernah di-upload ke Telegram Vault."
     )
 
 # Lapis 1: Client Resmi Google Gemini
@@ -511,7 +525,7 @@ def coba_gemini(pesan_user: str, system_prompt: str, chat_id: int = 0) -> str:
             contents.append(types.Content(role="user", parts=response_parts))
         else:
             print(f"[Router] Gemini sukses dalam {round(time.time() - t0, 2)}s")
-            return response.text or "Berhasil diproses."
+            return bersihkan_teks(response.text) or "Berhasil diproses."
 
     return "Permintaan selesai diproses."
 
@@ -569,13 +583,13 @@ def jalankan_agent(pesan_user: str, chat_id: int = 0) -> str:
                         })
                 else:
                     print(f"[Router] {provider['nama']} sukses dalam {round(time.time() - t0, 2)}s")
-                    return msg.content or "Berhasil diproses."
+                    return bersihkan_teks(msg.content) or "Berhasil diproses."
 
             return "Permintaan selesai diproses."
         except Exception as e:
             print(f"[Router] {provider['nama']} gagal ({e}). Lanjut fallback...")
 
-    return "Maaf, semua layanan AI sedang mencapai batas kuota. Coba lagi beberapa saat."
+    return "Maaf bro, semua layanan AI lagi limit kuota. Coba lagi bentar ya."
 
 def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = "image/jpeg", chat_id: int = 0) -> str:
     """Memproses foto struk atau gambar memakai Gemini Vision (fallback NVIDIA Nemotron VL)."""
@@ -584,7 +598,7 @@ def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = 
         f"{pesan_user}\n\n"
         "Instruksi tambahan untuk gambar: Periksa gambar ini dengan teliti. "
         "Jika gambar ini adalah struk belanja, nota, atau bukti transfer/pembayaran, ekstrak item dan nominalnya lalu panggil tool tambah_transaksi. "
-        "Jika bukan struk, jelaskan isi gambar ini secara ringkas dan jelas."
+        "Jika bukan struk, jelaskan isi gambar ini secara ringkas dan jelas tanpa memakai format **teks**."
     )
 
     # 1. Coba Gemini Vision dulu
@@ -622,7 +636,7 @@ def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = 
                     )
                 contents.append(types.Content(role="user", parts=response_parts))
             else:
-                return response.text or "Gambar berhasil diproses."
+                return bersihkan_teks(response.text) or "Gambar berhasil diproses."
     except Exception as e:
         print(f"[Router Vision] Gemini gagal ({e}). Lanjut fallback OpenRouter VL...")
 
@@ -671,7 +685,7 @@ def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = 
                 model=or_provider["model"],
                 messages=messages,
             )
-            return final_res.choices[0].message.content
-        return msg.content or "Gambar berhasil diproses."
+            return bersihkan_teks(final_res.choices[0].message.content)
+        return bersihkan_teks(msg.content) or "Gambar berhasil diproses."
     except Exception as e:
-        return f"File sudah tersimpan di Vault, namun analisis gambar gagal sementara: {e}"
+        return f"File udah aman di Vault, tapi analisis gambar lagi gagal sementara: {e}"

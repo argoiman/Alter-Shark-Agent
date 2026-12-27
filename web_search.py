@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+from urllib.parse import quote_plus
 import httpx
 from bs4 import BeautifulSoup
 
@@ -9,10 +11,10 @@ HEADERS = {
 }
 
 def cari_web(query: str, max_results: int = 5) -> dict:
-    """Mencari informasi terbaru di internet secara gratis (DuckDuckGo HTML + fallback Wikipedia)."""
+    """Mencari informasi & berita terbaru di internet secara gratis (DuckDuckGo + Google News)."""
     hasil = []
 
-    # Lapis 1: DuckDuckGo HTML Lite (tanpa API key)
+    # Lapis 1: DuckDuckGo Web Search (HTML)
     try:
         res = httpx.post(
             "https://html.duckduckgo.com/html/",
@@ -28,6 +30,7 @@ def cari_web(query: str, max_results: int = 5) -> dict:
                 cuplikan_el = item.select_one(".result__snippet")
                 if judul_el:
                     hasil.append({
+                        "sumber": "Web",
                         "judul": judul_el.get_text(strip=True),
                         "url": judul_el.get("href", ""),
                         "ringkasan": cuplikan_el.get_text(strip=True) if cuplikan_el else "",
@@ -35,32 +38,28 @@ def cari_web(query: str, max_results: int = 5) -> dict:
     except Exception as e:
         print(f"[WebSearch DDG Warning] {e}")
 
-    # Lapis 2: Fallback ke Wikipedia Bahasa Indonesia jika DDG dibatasi IP cloud
-    if not hasil:
+    # Lapis 2: Google News RSS Indonesia (Sangat akurat untuk berita terkini, cuaca, & update harian)
+    if len(hasil) < 3:
         try:
-            wiki_res = httpx.get(
-                "https://id.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": query,
-                    "format": "json",
-                    "srlimit": max_results,
-                },
-                headers=HEADERS,
-                timeout=8.0,
-            )
-            for item in wiki_res.json().get("query", {}).get("search", []):
-                clean_snippet = BeautifulSoup(item.get("snippet", ""), "html.parser").get_text()
-                hasil.append({
-                    "judul": item.get("title", ""),
-                    "url": f"https://id.wikipedia.org/wiki/{item.get('title', '').replace(' ', '_')}",
-                    "ringkasan": clean_snippet,
-                })
+            rss_url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=id&gl=ID&ceid=ID:id"
+            news_res = httpx.get(rss_url, headers=HEADERS, timeout=8.0, follow_redirects=True)
+            if news_res.status_code == 200:
+                root = ET.fromstring(news_res.text)
+                for item in root.findall(".//item")[:max_results]:
+                    judul = (item.findtext("title") or "").strip()
+                    link = (item.findtext("link") or "").strip()
+                    tanggal = (item.findtext("pubDate") or "").strip()
+                    if judul:
+                        hasil.append({
+                            "sumber": "Google News",
+                            "judul": judul,
+                            "url": link,
+                            "ringkasan": f"Dipublikasikan: {tanggal}" if tanggal else "",
+                        })
         except Exception as e:
-            print(f"[WebSearch Wiki Warning] {e}")
+            print(f"[WebSearch GoogleNews Warning] {e}")
 
     if not hasil:
         return {"status": "kosong", "query": query, "pesan": "Tidak ditemukan hasil pencarian yang relevan."}
 
-    return {"status": "berhasil", "query": query, "hasil": hasil}
+    return {"status": "berhasil", "query": query, "hasil": hasil[:max_results]}
