@@ -2,7 +2,7 @@ import os
 import asyncio
 from contextlib import asynccontextmanager
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from database import init_db, ambil_semua_transaksi
@@ -11,14 +11,14 @@ from llm import jalankan_agent
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+IS_VERCEL = os.getenv("VERCEL") == "1"
 
 async def telegram_polling_loop():
-    """Mendengarkan chat masuk dari @go_alter_shark_bot secara real-time."""
+    """Mendengarkan chat masuk dari @go_alter_shark_bot secara real-time (untuk lokal/Codespaces)."""
     offset = 0
     async with httpx.AsyncClient(timeout=35.0) as client:
-        # Pastikan tidak ada webhook lama yang bentrok
         await client.get(f"{TELEGRAM_API}/deleteWebhook")
-        print("Bot Telegram @go_alter_shark_bot siap menerima pesan!")
+        print("Bot Telegram @go_alter_shark_bot siap menerima pesan (Mode Polling)!")
 
         while True:
             try:
@@ -39,7 +39,6 @@ async def telegram_polling_loop():
                     nama = message["from"].get("first_name", "User")
                     print(f"\n[Telegram Masuk] {nama} (ID: {chat_id}): {user_text}")
 
-                    # Jalankan AI Agent di thread terpisah agar server tetap responsif
                     balasan = await asyncio.to_thread(jalankan_agent, user_text)
 
                     await client.post(
@@ -52,10 +51,20 @@ async def telegram_polling_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    task = asyncio.create_task(telegram_polling_loop())
+    try:
+        init_db()
+    except Exception as e:
+        print(f"[DB Init Warning] {e}")
+
+    # Jalankan polling hanya jika BUKAN di server serverless Vercel
+    task = None
+    if not IS_VERCEL:
+        task = asyncio.create_task(telegram_polling_loop())
+
     yield
-    task.cancel()
+
+    if task:
+        task.cancel()
 
 app = FastAPI(title="Alter Shark AI Agent API", lifespan=lifespan)
 
@@ -69,8 +78,49 @@ app.add_middleware(
 
 @app.get("/")
 def home():
-    return {"status": "online", "agent": "Alter Shark AI"}
+    return {
+        "status": "online",
+        "agent": "Alter Shark AI",
+        "mode": "webhook" if IS_VERCEL else "polling",
+    }
 
 @app.get("/api/transaksi")
 def get_transaksi():
+    init_db()
     return {"data": ambil_semua_transaksi()}
+
+@app.get("/setup-webhook")
+def setup_webhook(request: Request):
+    """Buka URL ini sekali di browser setelah deploy ke Vercel untuk mendaftarkan webhook."""
+    init_db()
+    base_url = str(request.base_url).rstrip("/").replace("http://", "https://")
+    webhook_url = f"{base_url}/webhook/telegram"
+    res = httpx.get(f"{TELEGRAM_API}/setWebhook", params={"url": webhook_url})
+    return {
+        "webhook_url": webhook_url,
+        "telegram_response": res.json(),
+    }
+
+@app.post("/webhook/telegram")
+def telegram_webhook(update: dict):
+    """Menerima pesan langsung dari Telegram saat berjalan di Vercel."""
+    try:
+        message = update.get("message")
+        if not message or "text" not in message:
+            return {"ok": True}
+
+        chat_id = message["chat"]["id"]
+        user_text = message["text"]
+
+        balasan = jalankan_agent(user_text)
+
+        httpx.post(
+            f"{TELEGRAM_API}/sendMessage",
+            json={"chat_id": chat_id, "text": balasan},
+            timeout=20.0,
+        )
+    except Exception as e:
+        # Tetap kembalikan ok: True agar Telegram tidak mengirim ulang pesan error berkali-kali
+        print(f"[Webhook Error] {e}")
+
+    return {"ok": True}

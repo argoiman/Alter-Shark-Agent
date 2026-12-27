@@ -114,7 +114,7 @@ def coba_gemini(pesan_user: str) -> str:
     )
 
     response = gemini_client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=contents,
         config=config,
     )
@@ -131,7 +131,7 @@ def coba_gemini(pesan_user: str) -> str:
         contents.append(types.Content(role="user", parts=response_parts))
 
         final_res = gemini_client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=contents,
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
         )
