@@ -41,7 +41,7 @@ def ask_llm_with_fallback(prompt: str) -> str:
     try:
         print("[Router] Mencoba OpenRouter (:free)...")
         response = openrouter_client.chat.completions.create(
-            model="meta-llama/llama-3.3-70b-instruct:free",
+            model="openrouter/free",
             messages=[{"role": "user", "content": prompt}],
         )
         return response.choices[0].message.content
