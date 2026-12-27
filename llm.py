@@ -1,7 +1,9 @@
 import os
 import json
 import time
+import base64
 from datetime import datetime, timezone, timedelta
+import httpx
 from google import genai
 from google.genai import types
 from openai import OpenAI
@@ -15,6 +17,8 @@ from database import (
     simpan_memori,
     ambil_semua_memori,
     hapus_memori,
+    cari_arsip_file,
+    ambil_arsip_by_id,
 )
 from sheets_service import (
     baca_spreadsheet,
@@ -22,8 +26,12 @@ from sheets_service import (
     update_sel_spreadsheet,
     auto_catat_transaksi_sheet,
 )
+from web_search import cari_web
 
 load_dotenv()
+
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
 def bangun_system_prompt() -> str:
     """Menyusun instruksi sistem lengkap dengan waktu WIB saat ini dan Memori Jangka Panjang dari Neon."""
@@ -52,7 +60,9 @@ def bangun_system_prompt() -> str:
         f"2. Gunakan tool tugas untuk mencatat jadwal/deadline, melihat daftar tugas, atau menandai tugas selesai.\n"
         f"3. Jika pengguna menyampaikan fakta penting, target, aturan budget, preferensi, atau memberikan link Google Sheets beserta namanya, "
         f"panggil tool simpan_memori secara otomatis agar kamu mengingatnya di masa depan.\n"
-        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika pengguna menyebut nama sheet yang link-nya ada di MEMORI JANGKA PANJANG, masukkan link tersebut ke parameter spreadsheet_url."
+        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika pengguna menyebut nama sheet yang link-nya ada di MEMORI JANGKA PANJANG, masukkan link tersebut ke parameter spreadsheet_url.\n"
+        f"5. Gunakan tool cari_web jika pengguna menanyakan berita terkini, cuaca, fakta terbaru, atau meminta mencari informasi di internet.\n"
+        f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file jika pengguna mencari atau meminta dikirimkan ulang foto/dokumen yang pernah diunggah ke Telegram Vault."
     )
 
 # Lapis 1: Client Resmi Google Gemini
@@ -62,7 +72,7 @@ GEMINI_TOOLS = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="tambah_transaksi",
-            description="Catat pengeluaran keuangan baru ke database jika pengguna menyebutkan membeli sesuatu atau mengeluarkan uang.",
+            description="Catat pengeluaran keuangan baru ke database jika pengguna menyebutkan membeli sesuatu, mengeluarkan uang, atau dari foto struk belanja.",
             parameters={
                 "type": "OBJECT",
                 "properties": {
@@ -143,7 +153,7 @@ GEMINI_TOOLS = types.Tool(
                 "properties": {
                     "nama_sheet": {"type": "STRING", "description": "Nama tab worksheet, default 'Sheet1'"},
                     "limit": {"type": "INTEGER", "description": "Jumlah maksimal baris yang dibaca"},
-                    "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets jika pengguna menyebut file tertentu (kosongkan untuk memakai default)"},
+                    "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets tertentu (opsional)"},
                 },
             },
         ),
@@ -156,7 +166,7 @@ GEMINI_TOOLS = types.Tool(
                     "data_baris": {
                         "type": "ARRAY",
                         "items": {"type": "STRING"},
-                        "description": "Daftar nilai kolom dalam satu baris, misal ['2026-12-28', 'Beli buku', '50000']",
+                        "description": "Daftar nilai kolom dalam satu baris",
                     },
                     "nama_sheet": {"type": "STRING", "description": "Nama tab worksheet tujuan, default 'Sheet1'"},
                     "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets tertentu (opsional)"},
@@ -176,6 +186,39 @@ GEMINI_TOOLS = types.Tool(
                     "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets tertentu (opsional)"},
                 },
                 "required": ["sel", "nilai"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="cari_web",
+            description="Mencari informasi terbaru, cuaca, berita, atau fakta umum di internet.",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "query": {"type": "STRING", "description": "Kata kunci pencarian web"},
+                    "max_results": {"type": "INTEGER", "description": "Jumlah maksimal hasil (default 5)"},
+                },
+                "required": ["query"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="cari_arsip_file",
+            description="Mencari daftar foto struk atau dokumen yang pernah diunggah ke Telegram Vault.",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "kata_kunci": {"type": "STRING", "description": "Nama file atau kata kunci keterangan (kosongkan untuk melihat 20 file terbaru)"},
+                },
+            },
+        ),
+        types.FunctionDeclaration(
+            name="kirim_ulang_file",
+            description="Mengirimkan kembali foto atau dokumen yang tersimpan di arsip ke chat Telegram pengguna berdasarkan ID arsip.",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "arsip_id": {"type": "INTEGER", "description": "ID angka file di tabel arsip_file"},
+                },
+                "required": ["arsip_id"],
             },
         ),
     ]
@@ -340,9 +383,74 @@ OPENAI_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "cari_web",
+            "description": "Mencari informasi terbaru, cuaca, berita, atau fakta umum di internet.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cari_arsip_file",
+            "description": "Mencari daftar foto atau dokumen yang pernah diunggah ke Telegram Vault.",
+            "parameters": {
+                "type": "object",
+                "properties": {"kata_kunci": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "kirim_ulang_file",
+            "description": "Mengirimkan kembali foto atau dokumen yang tersimpan di arsip ke chat Telegram pengguna.",
+            "parameters": {
+                "type": "object",
+                "properties": {"arsip_id": {"type": "integer"}},
+                "required": ["arsip_id"],
+            },
+        },
+    },
 ]
 
-def eksekusi_tool(nama_fungsi: str, argumen: dict) -> dict:
+def _kirim_file_ke_telegram(arsip_id: int, chat_id: int) -> dict:
+    if not chat_id:
+        return {"status": "gagal", "pesan": "Chat ID tujuan tidak tersedia."}
+    arsip = ambil_arsip_by_id(arsip_id)
+    if not arsip:
+        return {"status": "gagal", "pesan": f"File arsip dengan ID {arsip_id} tidak ditemukan."}
+
+    file_id = arsip["telegram_file_id"]
+    caption = f"[Arsip #{arsip['id']}] {arsip['nama_file']}\n{arsip['keterangan']}".strip()
+
+    if arsip["tipe_file"] == "foto":
+        res = httpx.post(
+            f"{TELEGRAM_API}/sendPhoto",
+            json={"chat_id": chat_id, "photo": file_id, "caption": caption[:1000]},
+            timeout=15.0,
+        )
+    else:
+        res = httpx.post(
+            f"{TELEGRAM_API}/sendDocument",
+            json={"chat_id": chat_id, "document": file_id, "caption": caption[:1000]},
+            timeout=15.0,
+        )
+
+    if res.status_code == 200 and res.json().get("ok"):
+        return {"status": "berhasil", "nama_file": arsip["nama_file"]}
+    return {"status": "gagal", "pesan": f"Telegram menolak pengiriman ulang: {res.text}"}
+
+def eksekusi_tool(nama_fungsi: str, argumen: dict, chat_id: int = 0) -> dict:
     print(f"[Agent Action] Menjalankan {nama_fungsi} -> {argumen}")
     if nama_fungsi == "tambah_transaksi":
         hasil = tambah_transaksi(**argumen)
@@ -366,9 +474,15 @@ def eksekusi_tool(nama_fungsi: str, argumen: dict) -> dict:
         return tambah_baris_spreadsheet(**argumen)
     elif nama_fungsi == "update_sel_spreadsheet":
         return update_sel_spreadsheet(**argumen)
+    elif nama_fungsi == "cari_web":
+        return cari_web(**argumen)
+    elif nama_fungsi == "cari_arsip_file":
+        return cari_arsip_file(**argumen)
+    elif nama_fungsi == "kirim_ulang_file":
+        return _kirim_file_ke_telegram(arsip_id=argumen["arsip_id"], chat_id=chat_id)
     return {"error": f"Fungsi '{nama_fungsi}' tidak dikenal"}
 
-def coba_gemini(pesan_user: str, system_prompt: str) -> str:
+def coba_gemini(pesan_user: str, system_prompt: str, chat_id: int = 0) -> str:
     t0 = time.time()
     print("[Router] Menghubungi Gemini (gemini-3.5-flash-lite)...")
     contents = [types.Content(role="user", parts=[types.Part.from_text(text=pesan_user)])]
@@ -378,7 +492,7 @@ def coba_gemini(pesan_user: str, system_prompt: str) -> str:
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
 
-    for _ in range(4):
+    for _ in range(5):
         response = gemini_client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=contents,
@@ -390,7 +504,7 @@ def coba_gemini(pesan_user: str, system_prompt: str) -> str:
             response_parts = []
             for fc in response.function_calls:
                 argumen = dict(fc.args) if fc.args else {}
-                hasil = eksekusi_tool(fc.name, argumen)
+                hasil = eksekusi_tool(fc.name, argumen, chat_id=chat_id)
                 response_parts.append(
                     types.Part.from_function_response(name=fc.name, response=hasil)
                 )
@@ -401,12 +515,12 @@ def coba_gemini(pesan_user: str, system_prompt: str) -> str:
 
     return "Permintaan selesai diproses."
 
-def jalankan_agent(pesan_user: str) -> str:
+def jalankan_agent(pesan_user: str, chat_id: int = 0) -> str:
     system_prompt = bangun_system_prompt()
 
     # 1. Coba Gemini dulu
     try:
-        return coba_gemini(pesan_user, system_prompt)
+        return coba_gemini(pesan_user, system_prompt, chat_id=chat_id)
     except Exception as e:
         print(f"[Router] Gemini gagal ({e}). Lanjut fallback...")
 
@@ -420,7 +534,7 @@ def jalankan_agent(pesan_user: str) -> str:
                 {"role": "user", "content": pesan_user},
             ]
 
-            for _ in range(4):
+            for _ in range(5):
                 res = provider["client"].chat.completions.create(
                     model=provider["model"],
                     messages=messages,
@@ -443,7 +557,11 @@ def jalankan_agent(pesan_user: str) -> str:
                         ],
                     })
                     for tc in msg.tool_calls:
-                        hasil = eksekusi_tool(tc.function.name, json.loads(tc.function.arguments))
+                        hasil = eksekusi_tool(
+                            tc.function.name,
+                            json.loads(tc.function.arguments),
+                            chat_id=chat_id,
+                        )
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
@@ -458,3 +576,102 @@ def jalankan_agent(pesan_user: str) -> str:
             print(f"[Router] {provider['nama']} gagal ({e}). Lanjut fallback...")
 
     return "Maaf, semua layanan AI sedang mencapai batas kuota. Coba lagi beberapa saat."
+
+def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = "image/jpeg", chat_id: int = 0) -> str:
+    """Memproses foto struk atau gambar memakai Gemini Vision (fallback NVIDIA Nemotron VL)."""
+    system_prompt = bangun_system_prompt()
+    instruksi = (
+        f"{pesan_user}\n\n"
+        "Instruksi tambahan untuk gambar: Periksa gambar ini dengan teliti. "
+        "Jika gambar ini adalah struk belanja, nota, atau bukti transfer/pembayaran, ekstrak item dan nominalnya lalu panggil tool tambah_transaksi. "
+        "Jika bukan struk, jelaskan isi gambar ini secara ringkas dan jelas."
+    )
+
+    # 1. Coba Gemini Vision dulu
+    try:
+        print("[Router Vision] Menghubungi Gemini Vision...")
+        contents = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    types.Part.from_text(text=instruksi),
+                ],
+            )
+        ]
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            tools=[GEMINI_TOOLS],
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+
+        for _ in range(5):
+            response = gemini_client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=contents,
+                config=config,
+            )
+            if response.function_calls:
+                contents.append(response.candidates[0].content)
+                response_parts = []
+                for fc in response.function_calls:
+                    argumen = dict(fc.args) if fc.args else {}
+                    hasil = eksekusi_tool(fc.name, argumen, chat_id=chat_id)
+                    response_parts.append(
+                        types.Part.from_function_response(name=fc.name, response=hasil)
+                    )
+                contents.append(types.Content(role="user", parts=response_parts))
+            else:
+                return response.text or "Gambar berhasil diproses."
+    except Exception as e:
+        print(f"[Router Vision] Gemini gagal ({e}). Lanjut fallback OpenRouter VL...")
+
+    # 2. Fallback ke OpenRouter NVIDIA Nemotron VL
+    try:
+        b64 = base64.b64encode(image_bytes).decode("utf-8")
+        or_provider = FALLBACK_PROVIDERS[1]
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": instruksi},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                ],
+            },
+        ]
+        res = or_provider["client"].chat.completions.create(
+            model=or_provider["model"],
+            messages=messages,
+            tools=OPENAI_TOOLS,
+            tool_choice="auto",
+        )
+        msg = res.choices[0].message
+        if msg.tool_calls:
+            messages.append({
+                "role": "assistant",
+                "content": msg.content or "",
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                    }
+                    for tc in msg.tool_calls
+                ],
+            })
+            for tc in msg.tool_calls:
+                hasil = eksekusi_tool(tc.function.name, json.loads(tc.function.arguments), chat_id=chat_id)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps(hasil),
+                })
+            final_res = or_provider["client"].chat.completions.create(
+                model=or_provider["model"],
+                messages=messages,
+            )
+            return final_res.choices[0].message.content
+        return msg.content or "Gambar berhasil diproses."
+    except Exception as e:
+        return f"File sudah tersimpan di Vault, namun analisis gambar gagal sementara: {e}"

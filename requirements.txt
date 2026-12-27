@@ -7,3 +7,5 @@ psycopg2-binary
 httpx
 gspread
 google-auth
+beautifulsoup4
+pypdf

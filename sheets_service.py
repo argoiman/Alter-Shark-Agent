@@ -119,3 +119,26 @@ def auto_catat_transaksi_sheet(keterangan: str, nominal: int, kategori: str):
         ws.append_row([waktu_str, keterangan, nominal, kategori], value_input_option="USER_ENTERED")
     except Exception as e:
         print(f"[Sheets Sync Warning] {e}")
+
+def auto_catat_arsip_sheet(nama_file: str, tipe_file: str, ukuran_kb: int, telegram_file_id: str, keterangan: str):
+    """Otomatis mencatat log upload file ke tab 'Arsip_File' di spreadsheet default jika dikonfigurasi."""
+    if not os.getenv("GOOGLE_SHEET_ID", "").strip():
+        return
+    ss, err = _get_spreadsheet()
+    if err:
+        return
+    try:
+        try:
+            ws = ss.worksheet("Arsip_File")
+        except gspread.WorksheetNotFound:
+            ws = ss.add_worksheet(title="Arsip_File", rows=1000, cols=6)
+            ws.append_row(["Waktu (WIB)", "Nama File", "Tipe", "Ukuran (KB)", "Telegram File ID", "Keterangan"])
+
+        wib = timezone(timedelta(hours=7))
+        waktu_str = datetime.now(wib).strftime("%Y-%m-%d %H:%M")
+        ws.append_row(
+            [waktu_str, nama_file, tipe_file, ukuran_kb, telegram_file_id, keterangan],
+            value_input_option="USER_ENTERED",
+        )
+    except Exception as e:
+        print(f"[Sheets Arsip Sync Warning] {e}")

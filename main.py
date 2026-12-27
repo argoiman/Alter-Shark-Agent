@@ -1,17 +1,263 @@
 import os
+import io
 import asyncio
+from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 import httpx
-from fastapi import FastAPI, Request
+from pypdf import PdfReader
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
-from database import init_db, ambil_semua_transaksi, ambil_semua_tugas, ambil_semua_memori
-from llm import jalankan_agent
+from database import (
+    init_db,
+    ambil_semua_transaksi,
+    ambil_semua_tugas,
+    ambil_semua_memori,
+    simpan_arsip_file,
+    ambil_semua_arsip,
+    ambil_arsip_by_id,
+)
+from sheets_service import auto_catat_arsip_sheet
+from llm import jalankan_agent, jalankan_agent_gambar
 
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+TELEGRAM_FILE_API = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}"
 IS_VERCEL = os.getenv("VERCEL") == "1"
+MAX_BOT_DOWNLOAD_BYTES = 20 * 1024 * 1024  # Batas resmi Telegram Bot API: 20 MB
+
+_db_ready = False
+
+def ensure_db():
+    global _db_ready
+    if not _db_ready:
+        init_db()
+        _db_ready = True
+
+def _backup_ke_vault(from_chat_id: int, message_id: int) -> int:
+    """Menyalin pesan/file ke Private Channel Vault dan mengembalikan message_id di Vault."""
+    vault_id = os.getenv("TELEGRAM_VAULT_CHANNEL_ID", "").strip()
+    if not vault_id:
+        return 0
+    try:
+        res = httpx.post(
+            f"{TELEGRAM_API}/copyMessage",
+            json={
+                "chat_id": vault_id,
+                "from_chat_id": from_chat_id,
+                "message_id": message_id,
+            },
+            timeout=15.0,
+        )
+        data = res.json()
+        if data.get("ok"):
+            return data["result"]["message_id"]
+        print(f"[Vault Warning] Gagal copy ke Vault: {data}")
+    except Exception as e:
+        print(f"[Vault Error] {e}")
+    return 0
+
+def _unduh_file_telegram(file_id: str) -> bytes:
+    """Mengunduh byte file dari server Telegram (maks 20 MB)."""
+    info_res = httpx.get(f"{TELEGRAM_API}/getFile", params={"file_id": file_id}, timeout=15.0)
+    info_data = info_res.json()
+    if not info_data.get("ok"):
+        raise RuntimeError(f"getFile gagal: {info_data}")
+    file_path = info_data["result"]["file_path"]
+    file_res = httpx.get(f"{TELEGRAM_FILE_API}/{file_path}", timeout=25.0)
+    file_res.raise_for_status()
+    return file_res.content
+
+def _ekstrak_teks_dokumen(nama_file: str, mime_type: str, file_bytes: bytes) -> str:
+    """Mengekstrak teks dari file PDF atau file berbasis teks/kode."""
+    nama_lower = nama_file.lower()
+    if nama_lower.endswith(".pdf") or mime_type == "application/pdf":
+        reader = PdfReader(io.BytesIO(file_bytes))
+        potongan = []
+        total_karakter = 0
+        for idx, page in enumerate(reader.pages):
+            teks = page.extract_text() or ""
+            if teks.strip():
+                potongan.append(f"--- Halaman {idx + 1} ---\n{teks}")
+                total_karakter += len(teks)
+            if total_karakter >= 25000:
+                potongan.append("\n[...isi halaman berikutnya dipotong agar ringkas...]")
+                break
+        return "\n".join(potongan)
+
+    ekstensi_teks = (".txt", ".md", ".csv", ".json", ".py", ".sql", ".html", ".css", ".js", ".xml", ".yaml", ".yml", ".log")
+    if nama_lower.endswith(ekstensi_teks) or mime_type.startswith("text/"):
+        return file_bytes.decode("utf-8", errors="replace")[:25000]
+
+    return ""
+
+def proses_update_telegram(update: dict):
+    """Menangani teks, foto struk, dokumen (maks 20 MB), serta deteksi ID Private Channel."""
+    ensure_db()
+
+    # 1. Helper deteksi ID Private Channel jika user mengetik /id di dalam channel
+    channel_post = update.get("channel_post")
+    if channel_post:
+        ch_id = channel_post["chat"]["id"]
+        ch_title = channel_post["chat"].get("title", "Private Channel")
+        ch_text = (channel_post.get("text") or "").strip()
+        print(f"[Channel Post] {ch_title} (ID: {ch_id}): {ch_text}")
+        if ch_text == "/id":
+            httpx.post(
+                f"{TELEGRAM_API}/sendMessage",
+                json={
+                    "chat_id": ch_id,
+                    "text": f"ID Channel '{ch_title}': `{ch_id}`\nMasukkan angka ini ke TELEGRAM_VAULT_CHANNEL_ID di Vercel.",
+                    "parse_mode": "Markdown",
+                },
+                timeout=15.0,
+            )
+        return
+
+    message = update.get("message")
+    if not message:
+        return
+
+    chat_id = message["chat"]["id"]
+    message_id = message["message_id"]
+    caption = (message.get("caption") or "").strip()
+
+    # 2. Helper deteksi ID jika user mem-forward pesan dari Private Channel ke bot
+    forward_origin = message.get("forward_origin") or {}
+    if forward_origin.get("type") == "channel":
+        origin_chat = forward_origin.get("chat", {})
+        origin_id = origin_chat.get("id")
+        origin_title = origin_chat.get("title", "Private Channel")
+        if origin_id and ((message.get("text") or "").strip() == "/id" or not os.getenv("TELEGRAM_VAULT_CHANNEL_ID")):
+            httpx.post(
+                f"{TELEGRAM_API}/sendMessage",
+                json={
+                    "chat_id": chat_id,
+                    "text": (
+                        f"ID Private Channel terdeteksi!\n"
+                        f"Nama: {origin_title}\n"
+                        f"Channel ID: `{origin_id}`\n\n"
+                        f"Tempel angka tersebut ke Environment Variable `TELEGRAM_VAULT_CHANNEL_ID` di Vercel."
+                    ),
+                    "parse_mode": "Markdown",
+                },
+                timeout=15.0,
+            )
+            return
+
+    # 3. Handler FOTO (Struk Belanja / Gambar Apapun)
+    if "photo" in message:
+        foto_terbesar = message["photo"][-1]
+        file_id = foto_terbesar["file_id"]
+        ukuran_kb = round(foto_terbesar.get("file_size", 0) / 1024)
+        wib = timezone(timedelta(hours=7))
+        nama_file = f"foto_{datetime.now(wib).strftime('%Y%m%d_%H%M%S')}.jpg"
+
+        vault_msg_id = _backup_ke_vault(chat_id, message_id)
+        arsip = simpan_arsip_file(
+            nama_file=nama_file,
+            tipe_file="foto",
+            ukuran_kb=ukuran_kb,
+            telegram_file_id=file_id,
+            vault_message_id=vault_msg_id,
+            keterangan=caption or "Foto diunggah via Telegram",
+        )
+        auto_catat_arsip_sheet(nama_file, "foto", ukuran_kb, file_id, caption or "Foto Telegram")
+        arsip_id = arsip["arsip"]["id"]
+
+        try:
+            img_bytes = _unduh_file_telegram(file_id)
+            prompt_foto = caption or "Tolong periksa foto ini."
+            balasan_ai = jalankan_agent_gambar(prompt_foto, img_bytes, mime_type="image/jpeg", chat_id=chat_id)
+        except Exception as e:
+            balasan_ai = f"Foto berhasil disimpan ke arsip, tetapi gagal diunduh untuk analisis: {e}"
+
+        status_vault = "Tersimpan di Vault" if vault_msg_id else "Vault belum diset"
+        balasan_akhir = f"[Arsip #{arsip_id} | {status_vault}]\n\n{balasan_ai}"
+
+        httpx.post(
+            f"{TELEGRAM_API}/sendMessage",
+            json={"chat_id": chat_id, "text": balasan_akhir},
+            timeout=20.0,
+        )
+        return
+
+    # 4. Handler DOKUMEN / FILE APAPUN (PDF, TXT, CSV, ZIP, DOCX, dll. Maks 20 MB)
+    if "document" in message:
+        doc = message["document"]
+        file_id = doc["file_id"]
+        nama_file = doc.get("file_name", "dokumen_tanpa_nama")
+        mime_type = doc.get("mime_type", "application/octet-stream")
+        file_size = doc.get("file_size", 0)
+        ukuran_kb = round(file_size / 1024)
+
+        vault_msg_id = _backup_ke_vault(chat_id, message_id)
+        arsip = simpan_arsip_file(
+            nama_file=nama_file,
+            tipe_file="dokumen",
+            ukuran_kb=ukuran_kb,
+            telegram_file_id=file_id,
+            vault_message_id=vault_msg_id,
+            keterangan=caption or f"Dokumen ({mime_type})",
+        )
+        auto_catat_arsip_sheet(nama_file, "dokumen", ukuran_kb, file_id, caption or mime_type)
+        arsip_id = arsip["arsip"]["id"]
+        status_vault = "Tersimpan di Vault" if vault_msg_id else "Vault belum diset"
+
+        if file_size > MAX_BOT_DOWNLOAD_BYTES:
+            balasan_akhir = (
+                f"[Arsip #{arsip_id} | {status_vault}]\n"
+                f"File '{nama_file}' ({round(ukuran_kb / 1024, 1)} MB) sudah diamankan ke arsip & Vault, "
+                f"tetapi ukurannya melebihi batas baca otomatis Bot API (20 MB)."
+            )
+        else:
+            try:
+                file_bytes = _unduh_file_telegram(file_id)
+                if mime_type.startswith("image/"):
+                    balasan_ai = jalankan_agent_gambar(
+                        caption or f"Analisis gambar dokumen '{nama_file}' ini.",
+                        file_bytes,
+                        mime_type=mime_type,
+                        chat_id=chat_id,
+                    )
+                else:
+                    teks_dokumen = _ekstrak_teks_dokumen(nama_file, mime_type, file_bytes)
+                    if teks_dokumen.strip():
+                        perintah = caption or "Rangkum isi penting dokumen ini secara jelas dan terstruktur."
+                        prompt_doc = (
+                            f"Pengguna baru saja mengunggah file '{nama_file}' (Arsip #{arsip_id}).\n"
+                            f"Permintaan pengguna: {perintah}\n\n"
+                            f"ISI DOKUMEN:\n{teks_dokumen}"
+                        )
+                        balasan_ai = jalankan_agent(prompt_doc, chat_id=chat_id)
+                    else:
+                        balasan_ai = (
+                            f"File '{nama_file}' ({ukuran_kb} KB) berhasil diarsipkan. "
+                            f"Kapan pun butuh file ini lagi, bilang saja 'kirim ulang arsip nomor {arsip_id}'."
+                        )
+            except Exception as e:
+                balasan_ai = f"File berhasil diarsipkan, namun terjadi kendala saat membaca isinya: {e}"
+
+            balasan_akhir = f"[Arsip #{arsip_id} | {status_vault}]\n\n{balasan_ai}"
+
+        httpx.post(
+            f"{TELEGRAM_API}/sendMessage",
+            json={"chat_id": chat_id, "text": balasan_akhir},
+            timeout=20.0,
+        )
+        return
+
+    # 5. Handler PESAN TEKS BIASA
+    if "text" in message:
+        user_text = message["text"]
+        balasan = jalankan_agent(user_text, chat_id=chat_id)
+        httpx.post(
+            f"{TELEGRAM_API}/sendMessage",
+            json={"chat_id": chat_id, "text": balasan},
+            timeout=20.0,
+        )
 
 async def telegram_polling_loop():
     """Mendengarkan chat masuk dari @go_alter_shark_bot secara real-time (untuk lokal/Codespaces)."""
@@ -30,21 +276,7 @@ async def telegram_polling_loop():
 
                 for update in data.get("result", []):
                     offset = update["update_id"] + 1
-                    message = update.get("message")
-                    if not message or "text" not in message:
-                        continue
-
-                    chat_id = message["chat"]["id"]
-                    user_text = message["text"]
-                    nama = message["from"].get("first_name", "User")
-                    print(f"\n[Telegram Masuk] {nama} (ID: {chat_id}): {user_text}")
-
-                    balasan = await asyncio.to_thread(jalankan_agent, user_text)
-
-                    await client.post(
-                        f"{TELEGRAM_API}/sendMessage",
-                        json={"chat_id": chat_id, "text": balasan},
-                    )
+                    await asyncio.to_thread(proses_update_telegram, update)
             except Exception as e:
                 print(f"[Polling Error] {e}")
                 await asyncio.sleep(3)
@@ -52,7 +284,7 @@ async def telegram_polling_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        init_db()
+        ensure_db()
     except Exception as e:
         print(f"[DB Init Warning] {e}")
 
@@ -84,18 +316,41 @@ def home():
 
 @app.get("/api/transaksi")
 def get_transaksi():
-    init_db()
+    ensure_db()
     return {"data": ambil_semua_transaksi()}
 
 @app.get("/api/tugas")
 def get_tugas():
-    init_db()
+    ensure_db()
     return {"data": ambil_semua_tugas()}
 
 @app.get("/api/memori")
 def get_memori():
-    init_db()
+    ensure_db()
     return {"data": ambil_semua_memori()}
+
+@app.get("/api/arsip")
+def get_arsip():
+    ensure_db()
+    return {"data": ambil_semua_arsip()}
+
+@app.get("/api/file/{arsip_id}")
+def proxy_file_telegram(arsip_id: int):
+    """Perantara aman untuk mengunduh/menampilkan file arsip tanpa membocorkan token bot."""
+    ensure_db()
+    arsip = ambil_arsip_by_id(arsip_id)
+    if not arsip:
+        raise HTTPException(status_code=404, detail="File arsip tidak ditemukan.")
+    try:
+        file_bytes = _unduh_file_telegram(arsip["telegram_file_id"])
+        media_type = "image/jpeg" if arsip["tipe_file"] == "foto" else "application/octet-stream"
+        return Response(
+            content=file_bytes,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{arsip["nama_file"]}"'},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gagal mengambil file dari Telegram: {e}")
 
 @app.get("/setup-webhook")
 def setup_webhook(request: Request):
@@ -103,7 +358,13 @@ def setup_webhook(request: Request):
     init_db()
     base_url = str(request.base_url).rstrip("/").replace("http://", "https://")
     webhook_url = f"{base_url}/webhook/telegram"
-    res = httpx.get(f"{TELEGRAM_API}/setWebhook", params={"url": webhook_url})
+    res = httpx.get(
+        f"{TELEGRAM_API}/setWebhook",
+        params={
+            "url": webhook_url,
+            "allowed_updates": '["message", "channel_post"]',
+        },
+    )
     return {
         "webhook_url": webhook_url,
         "telegram_response": res.json(),
@@ -111,22 +372,9 @@ def setup_webhook(request: Request):
 
 @app.post("/webhook/telegram")
 def telegram_webhook(update: dict):
-    """Menerima pesan langsung dari Telegram saat berjalan di Vercel."""
+    """Menerima pesan, foto, dokumen, dan channel post langsung dari Telegram saat di Vercel."""
     try:
-        message = update.get("message")
-        if not message or "text" not in message:
-            return {"ok": True}
-
-        chat_id = message["chat"]["id"]
-        user_text = message["text"]
-
-        balasan = jalankan_agent(user_text)
-
-        httpx.post(
-            f"{TELEGRAM_API}/sendMessage",
-            json={"chat_id": chat_id, "text": balasan},
-            timeout=20.0,
-        )
+        proses_update_telegram(update)
     except Exception as e:
         print(f"[Webhook Error] {e}")
 

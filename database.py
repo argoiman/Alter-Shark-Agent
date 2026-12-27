@@ -10,7 +10,7 @@ def get_connection():
     return psycopg2.connect(DATABASE_URL)
 
 def init_db():
-    """Memastikan tabel transaksi, tugas, dan memori tersedia di Neon."""
+    """Memastikan tabel transaksi, tugas, memori, dan arsip_file tersedia di Neon."""
     queries = [
         """
         CREATE TABLE IF NOT EXISTS transaksi (
@@ -36,6 +36,18 @@ def init_db():
             id SERIAL PRIMARY KEY,
             kategori VARCHAR(50) NOT NULL,
             isi TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS arsip_file (
+            id SERIAL PRIMARY KEY,
+            nama_file TEXT NOT NULL,
+            tipe_file VARCHAR(30) NOT NULL,
+            ukuran_kb INTEGER DEFAULT 0,
+            telegram_file_id TEXT NOT NULL,
+            vault_message_id INTEGER DEFAULT 0,
+            keterangan TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """,
@@ -197,3 +209,78 @@ def hapus_memori(memori_id: int) -> dict:
     if not deleted:
         return {"status": "gagal", "pesan": f"Memori ID {memori_id} tidak ditemukan."}
     return {"status": "terhapus", "id": memori_id}
+
+# ================= MODUL ARSIP FILE TELEGRAM VAULT (FASE 2.5) =================
+
+def simpan_arsip_file(
+    nama_file: str,
+    tipe_file: str,
+    ukuran_kb: int,
+    telegram_file_id: str,
+    vault_message_id: int = 0,
+    keterangan: str = "",
+) -> dict:
+    """Menyimpan metadata file (tanpa file biner) yang diarsipkan ke Telegram Vault."""
+    query = """
+    INSERT INTO arsip_file (nama_file, tipe_file, ukuran_kb, telegram_file_id, vault_message_id, keterangan)
+    VALUES (%s, %s, %s, %s, %s, %s)
+    RETURNING id, nama_file, tipe_file, ukuran_kb, vault_message_id, keterangan;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                query,
+                (nama_file, tipe_file, ukuran_kb, telegram_file_id, vault_message_id, keterangan),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return {"status": "tersimpan", "arsip": dict(row)}
+
+def cari_arsip_file(kata_kunci: str = "") -> dict:
+    """Mencari file yang pernah diunggah berdasarkan nama file atau keterangan."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if kata_kunci.strip():
+                pola = f"%{kata_kunci.strip()}%"
+                cur.execute(
+                    """
+                    SELECT id, nama_file, tipe_file, ukuran_kb, vault_message_id, keterangan,
+                           TO_CHAR(created_at, 'DD Mon YYYY HH24:MI') AS waktu
+                    FROM arsip_file
+                    WHERE nama_file ILIKE %s OR keterangan ILIKE %s
+                    ORDER BY id DESC
+                    LIMIT 20;
+                    """,
+                    (pola, pola),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, nama_file, tipe_file, ukuran_kb, vault_message_id, keterangan,
+                           TO_CHAR(created_at, 'DD Mon YYYY HH24:MI') AS waktu
+                    FROM arsip_file
+                    ORDER BY id DESC
+                    LIMIT 20;
+                    """
+                )
+            rows = [dict(r) for r in cur.fetchall()]
+    return {"jumlah": len(rows), "daftar_file": rows}
+
+def ambil_arsip_by_id(arsip_id: int) -> dict | None:
+    """Mengambil detail satu file arsip termasuk telegram_file_id untuk dikirim ulang."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, nama_file, tipe_file, ukuran_kb, telegram_file_id, vault_message_id, keterangan
+                FROM arsip_file
+                WHERE id = %s;
+                """,
+                (arsip_id,),
+            )
+            row = cur.fetchone()
+    return dict(row) if row else None
+
+def ambil_semua_arsip() -> list:
+    """Untuk endpoint JSON Web Dashboard (tanpa mengekspos token)."""
+    return cari_arsip_file("")["daftar_file"]
