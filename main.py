@@ -5,7 +5,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
-from database import init_db, ambil_semua_transaksi
+from database import init_db, ambil_semua_transaksi, ambil_semua_tugas, ambil_semua_memori
 from llm import jalankan_agent
 
 load_dotenv()
@@ -56,7 +56,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[DB Init Warning] {e}")
 
-    # Jalankan polling hanya jika BUKAN di server serverless Vercel
     task = None
     if not IS_VERCEL:
         task = asyncio.create_task(telegram_polling_loop())
@@ -68,7 +67,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Alter Shark AI Agent API", lifespan=lifespan)
 
-# Izinkan akses dari domain Web App InfinityFree kamu nanti
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -88,6 +86,16 @@ def home():
 def get_transaksi():
     init_db()
     return {"data": ambil_semua_transaksi()}
+
+@app.get("/api/tugas")
+def get_tugas():
+    init_db()
+    return {"data": ambil_semua_tugas()}
+
+@app.get("/api/memori")
+def get_memori():
+    init_db()
+    return {"data": ambil_semua_memori()}
 
 @app.get("/setup-webhook")
 def setup_webhook(request: Request):
@@ -120,7 +128,6 @@ def telegram_webhook(update: dict):
             timeout=20.0,
         )
     except Exception as e:
-        # Tetap kembalikan ok: True agar Telegram tidak mengirim ulang pesan error berkali-kali
         print(f"[Webhook Error] {e}")
 
     return {"ok": True}

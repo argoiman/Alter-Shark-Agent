@@ -5,3 +5,5 @@ fastapi
 uvicorn
 psycopg2-binary
 httpx
+gspread
+google-auth
