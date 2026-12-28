@@ -446,19 +446,21 @@ def _kirim_file_ke_telegram(arsip_id: int, chat_id: int) -> dict:
 
     file_id = arsip["telegram_file_id"]
     caption = f"[Arsip #{arsip['id']}] {arsip['nama_file']}\n{arsip['keterangan']}".strip()
+    tipe = arsip["tipe_file"]
 
-    if arsip["tipe_file"] == "foto":
-        res = httpx.post(
-            f"{TELEGRAM_API}/sendPhoto",
-            json={"chat_id": chat_id, "photo": file_id, "caption": caption[:1000]},
-            timeout=15.0,
-        )
-    else:
-        res = httpx.post(
-            f"{TELEGRAM_API}/sendDocument",
-            json={"chat_id": chat_id, "document": file_id, "caption": caption[:1000]},
-            timeout=15.0,
-        )
+    endpoint_map = {
+        "foto": ("sendPhoto", "photo"),
+        "audio": ("sendAudio", "audio"),
+        "voice": ("sendVoice", "voice"),
+        "video": ("sendVideo", "video"),
+    }
+    endpoint, field_name = endpoint_map.get(tipe, ("sendDocument", "document"))
+
+    res = httpx.post(
+        f"{TELEGRAM_API}/{endpoint}",
+        json={"chat_id": chat_id, field_name: file_id, "caption": caption[:1000]},
+        timeout=15.0,
+    )
 
     if res.status_code == 200 and res.json().get("ok"):
         return {"status": "berhasil", "nama_file": arsip["nama_file"]}

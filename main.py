@@ -94,7 +94,7 @@ def _ekstrak_teks_dokumen(nama_file: str, mime_type: str, file_bytes: bytes) -> 
     return ""
 
 def proses_update_telegram(update: dict):
-    """Menangani teks, foto struk, dokumen (maks 20 MB), serta deteksi ID Private Channel."""
+    """Menangani teks, foto struk, dokumen, audio/voice/video (maks 20 MB), serta deteksi ID Private Channel."""
     ensure_db()
 
     # 1. Helper deteksi ID Private Channel jika user mengetik /id di dalam channel
@@ -184,7 +184,7 @@ def proses_update_telegram(update: dict):
         )
         return
 
-    # 4. Handler DOKUMEN / FILE APAPUN (PDF, TXT, CSV, ZIP, DOCX, dll. Maks 20 MB)
+    # 4. Handler DOKUMEN / FILE APAPUN (PDF, TXT, CSV, ZIP, PY, DOCX, dll. Maks 20 MB)
     if "document" in message:
         doc = message["document"]
         file_id = doc["file_id"]
@@ -249,7 +249,48 @@ def proses_update_telegram(update: dict):
         )
         return
 
-    # 5. Handler PESAN TEKS BIASA
+    # 5. Handler AUDIO (.mp3/.wav), VOICE NOTE, & VIDEO (Maks 20 MB)
+    for media_key, tipe_label, ext_default in [
+        ("audio", "audio", ".mp3"),
+        ("voice", "voice", ".ogg"),
+        ("video", "video", ".mp4"),
+    ]:
+        if media_key in message:
+            media_obj = message[media_key]
+            file_id = media_obj["file_id"]
+            wib = timezone(timedelta(hours=7))
+            nama_default = f"{tipe_label}_{datetime.now(wib).strftime('%Y%m%d_%H%M%S')}{ext_default}"
+            nama_file = media_obj.get("file_name") or media_obj.get("title") or nama_default
+            file_size = media_obj.get("file_size", 0)
+            ukuran_kb = round(file_size / 1024)
+            durasi = media_obj.get("duration", 0)
+
+            vault_msg_id = _backup_ke_vault(chat_id, message_id)
+            arsip = simpan_arsip_file(
+                nama_file=nama_file,
+                tipe_file=tipe_label,
+                ukuran_kb=ukuran_kb,
+                telegram_file_id=file_id,
+                vault_message_id=vault_msg_id,
+                keterangan=caption or f"File {tipe_label} ({durasi} detik)",
+            )
+            auto_catat_arsip_sheet(nama_file, tipe_label, ukuran_kb, file_id, caption or f"{tipe_label} ({durasi}s)")
+            arsip_id = arsip["arsip"]["id"]
+            status_vault = "Tersimpan di Vault" if vault_msg_id else "Vault belum diset"
+
+            balasan_akhir = (
+                f"[Arsip #{arsip_id} | {status_vault}]\n\n"
+                f"File {tipe_label} '{nama_file}' ({ukuran_kb} KB, {durasi} detik) udah gw simpen ke arsip. "
+                f"Kapan pun lu butuh lagi, tinggal bilang 'kirim ulang arsip nomor {arsip_id}'."
+            )
+            httpx.post(
+                f"{TELEGRAM_API}/sendMessage",
+                json={"chat_id": chat_id, "text": balasan_akhir},
+                timeout=20.0,
+            )
+            return
+
+    # 6. Handler PESAN TEKS BIASA
     if "text" in message:
         user_text = message["text"]
         balasan = jalankan_agent(user_text, chat_id=chat_id)
@@ -343,7 +384,13 @@ def proxy_file_telegram(arsip_id: int):
         raise HTTPException(status_code=404, detail="File arsip tidak ditemukan.")
     try:
         file_bytes = _unduh_file_telegram(arsip["telegram_file_id"])
-        media_type = "image/jpeg" if arsip["tipe_file"] == "foto" else "application/octet-stream"
+        mime_map = {
+            "foto": "image/jpeg",
+            "audio": "audio/mpeg",
+            "voice": "audio/ogg",
+            "video": "video/mp4",
+        }
+        media_type = mime_map.get(arsip["tipe_file"], "application/octet-stream")
         return Response(
             content=file_bytes,
             media_type=media_type,
@@ -372,7 +419,7 @@ def setup_webhook(request: Request):
 
 @app.post("/webhook/telegram")
 def telegram_webhook(update: dict):
-    """Menerima pesan, foto, dokumen, dan channel post langsung dari Telegram saat di Vercel."""
+    """Menerima pesan, foto, dokumen, audio/video, dan channel post langsung dari Telegram saat di Vercel."""
     try:
         proses_update_telegram(update)
     except Exception as e:
