@@ -50,7 +50,18 @@ def _get_spreadsheet(spreadsheet_url: str = ""):
     except Exception as e:
         return None, str(e)
 
-def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 25) -> dict:
+def _cari_worksheet_fleksibel(ss, nama_sheet: str):
+    """Mencari tab worksheet secara case-insensitive agar tidak gagal karena beda huruf besar/kecil."""
+    daftar_ws = ss.worksheets()
+    if not daftar_ws:
+        raise gspread.WorksheetNotFound("Spreadsheet tidak memiliki tab.")
+    target_lower = (nama_sheet or "").strip().lower()
+    for w in daftar_ws:
+        if w.title.strip().lower() == target_lower:
+            return w
+    return daftar_ws[0]
+
+def _baca_xlsx_publik(target_id: str, nama_sheet: str = "", limit: int = 150, semua_tab: bool = False) -> dict:
     """Fallback membaca file .xlsx di Google Drive (Anyone with the link) menggunakan openpyxl."""
     if openpyxl is None:
         return {"status": "gagal", "pesan": "Library openpyxl belum terpasang di server."}
@@ -61,14 +72,34 @@ def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 2
         if res.status_code != 200 or b"<!DOCTYPE html>" in res.content[:200]:
             return {
                 "status": "gagal",
-                "pesan": "File .xlsx tidak bisa diunduh. Pastikan akses link Drive diset 'Anyone with the link' (Siapa saja yang memiliki link).",
+                "pesan": "File .xlsx tidak bisa diunduh. Pastikan akses link Drive diset 'Anyone with the link'.",
             }
 
         wb = openpyxl.load_workbook(io.BytesIO(res.content), data_only=True)
         daftar_tab = wb.sheetnames
+
+        if semua_tab:
+            hasil_semua = {}
+            for tab in daftar_tab:
+                ws = wb[tab]
+                rows = []
+                for row in ws.iter_rows(values_only=True):
+                    baris_str = ["" if cell is None else str(cell) for cell in row]
+                    if any(c.strip() for c in baris_str):
+                        rows.append(baris_str)
+                    if len(rows) >= limit:
+                        break
+                hasil_semua[tab] = rows
+            return {
+                "status": "berhasil",
+                "format_sumber": "Excel (.xlsx) via Drive Export",
+                "semua_tab_tersedia": daftar_tab,
+                "data_per_tab": hasil_semua,
+                "catatan": "File masih berformat .xlsx sehingga tidak bisa diedit langsung lewat API. Simpan sebagai Google Sheets jika ingin diedit otomatis.",
+            }
+
         target_tab = nama_sheet if nama_sheet in daftar_tab else daftar_tab[0]
         ws = wb[target_tab]
-
         rows = []
         for row in ws.iter_rows(values_only=True):
             baris_str = ["" if cell is None else str(cell) for cell in row]
@@ -84,13 +115,12 @@ def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 2
             "semua_tab_tersedia": daftar_tab,
             "total_baris_terbaca": len(rows),
             "data": rows,
-            "catatan": "File ini berformat .xlsx sehingga hanya bisa dibaca. Jika ingin diedit otomatis oleh bot, buka file di Drive lalu klik File -> Save as Google Sheets dan Share Editor ke email robot.",
         }
     except Exception as e:
         return {"status": "gagal", "pesan": f"Gagal membaca file .xlsx: {e}"}
 
-def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 25, spreadsheet_url: str = "") -> dict:
-    """Membaca baris data dari Google Sheets asli maupun file .xlsx publik di Google Drive."""
+def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 150, spreadsheet_url: str = "") -> dict:
+    """Membaca isi baris data dari satu tab Google Sheets maupun file .xlsx publik di Drive."""
     target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
     ss, err = _get_spreadsheet(spreadsheet_url)
 
@@ -101,19 +131,18 @@ def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 25, spreadsheet_ur
             or "404" in err
             or "permission" in err.lower()
         ):
-            return _baca_xlsx_publik(target_id, nama_sheet=nama_sheet, limit=limit)
+            return _baca_xlsx_publik(target_id, nama_sheet=nama_sheet, limit=limit, semua_tab=False)
         return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
 
     try:
         daftar_tab = [w.title for w in ss.worksheets()]
-        target_tab = nama_sheet if nama_sheet in daftar_tab else daftar_tab[0]
-        ws = ss.worksheet(target_tab)
+        ws = _cari_worksheet_fleksibel(ss, nama_sheet)
         rows = ws.get_all_values()
         return {
             "status": "berhasil",
             "format_sumber": "Google Sheets Native",
             "nama_spreadsheet": ss.title,
-            "tab_dibaca": target_tab,
+            "tab_dibaca": ws.title,
             "semua_tab_tersedia": daftar_tab,
             "total_baris": len(rows),
             "data": rows[:limit],
@@ -121,49 +150,112 @@ def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 25, spreadsheet_ur
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
 
-def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
-    """Menambahkan 1 baris baru di bagian paling bawah tab worksheet (khusus Google Sheets native)."""
+def baca_semua_tab_spreadsheet(spreadsheet_url: str = "", limit_per_tab: int = 150) -> dict:
+    """Membaca seluruh tab worksheet sekaligus dalam satu kali panggil (termasuk nomor baris agar akurat saat edit)."""
+    target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
     ss, err = _get_spreadsheet(spreadsheet_url)
+
     if err:
-        if "not supported for this document" in err.lower():
-            return {
-                "status": "gagal",
-                "pesan": "File ini masih berformat Excel (.xlsx), sehingga Google API menolak pengeditan langsung. Buka file di Drive -> klik 'File' -> 'Save as Google Sheets', Share Editor ke email robot, lalu kirim link barunya.",
-            }
-        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet (pastikan sudah di-Share Editor ke email robot): {err}"}
+        if target_id and (
+            "not supported for this document" in err.lower()
+            or "403" in err
+            or "404" in err
+            or "permission" in err.lower()
+        ):
+            return _baca_xlsx_publik(target_id, limit=limit_per_tab, semua_tab=True)
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
 
     try:
-        ws = ss.worksheet(nama_sheet)
+        hasil_per_tab = {}
+        daftar_tab = []
+        for ws in ss.worksheets():
+            daftar_tab.append(ws.title)
+            rows = ws.get_all_values()[:limit_per_tab]
+            # Sertakan nomor baris asli (1-based) agar AI tidak salah koordinat sel saat batch_update
+            baris_bernomor = [
+                {"baris_ke": idx + 1, "isi": row}
+                for idx, row in enumerate(rows)
+                if any(cell.strip() for cell in row)
+            ]
+            hasil_per_tab[ws.title] = {
+                "total_baris": len(rows),
+                "data": baris_bernomor,
+            }
+
+        return {
+            "status": "berhasil",
+            "nama_spreadsheet": ss.title,
+            "semua_tab_tersedia": daftar_tab,
+            "isi_semua_tab": hasil_per_tab,
+        }
+    except Exception as e:
+        return {"status": "gagal", "pesan": str(e)}
+
+def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
+    """Menambahkan 1 baris baru di bagian paling bawah tab worksheet."""
+    ss, err = _get_spreadsheet(spreadsheet_url)
+    if err:
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
+
+    try:
+        ws = _cari_worksheet_fleksibel(ss, nama_sheet)
         ws.append_row(data_baris, value_input_option="USER_ENTERED")
         return {
             "status": "berhasil",
             "nama_spreadsheet": ss.title,
-            "tab": nama_sheet,
+            "tab": ws.title,
             "baris_ditambahkan": data_baris,
         }
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
 
 def update_sel_spreadsheet(sel: str, nilai: str, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
-    """Mengubah isi satu sel tertentu (misal 'B2') pada worksheet (khusus Google Sheets native)."""
+    """Mengubah isi satu sel tertentu (misal 'B2') pada worksheet."""
     ss, err = _get_spreadsheet(spreadsheet_url)
     if err:
-        if "not supported for this document" in err.lower():
-            return {
-                "status": "gagal",
-                "pesan": "File ini masih berformat Excel (.xlsx), sehingga Google API menolak pengeditan sel langsung. Buka file di Drive -> klik 'File' -> 'Save as Google Sheets', Share Editor ke email robot, lalu kirim link barunya.",
-            }
-        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet (pastikan sudah di-Share Editor ke email robot): {err}"}
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
 
     try:
-        ws = ss.worksheet(nama_sheet)
+        ws = _cari_worksheet_fleksibel(ss, nama_sheet)
         ws.update_acell(sel, nilai)
         return {
             "status": "berhasil",
             "nama_spreadsheet": ss.title,
-            "tab": nama_sheet,
+            "tab": ws.title,
             "sel": sel,
             "nilai_baru": nilai,
+        }
+    except Exception as e:
+        return {"status": "gagal", "pesan": str(e)}
+
+def batch_update_spreadsheet(updates: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
+    """Mengubah banyak sel sekaligus dalam satu kali panggil API Google Sheets."""
+    ss, err = _get_spreadsheet(spreadsheet_url)
+    if err:
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
+
+    if not updates:
+        return {"status": "gagal", "pesan": "Daftar sel yang akan di-update kosong."}
+
+    try:
+        ws = _cari_worksheet_fleksibel(ss, nama_sheet)
+        payload = []
+        for item in updates:
+            sel = str(item.get("sel", "")).strip()
+            nilai = str(item.get("nilai", ""))
+            if sel:
+                payload.append({"range": sel, "values": [[nilai]]})
+
+        if not payload:
+            return {"status": "gagal", "pesan": "Tidak ada koordinat sel yang valid dalam daftar updates."}
+
+        ws.batch_update(payload, value_input_option="USER_ENTERED")
+        return {
+            "status": "berhasil",
+            "nama_spreadsheet": ss.title,
+            "tab_diupdate": ws.title,
+            "jumlah_sel_diubah": len(payload),
+            "contoh_perubahan": payload[:5],
         }
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}

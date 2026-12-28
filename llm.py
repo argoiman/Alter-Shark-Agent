@@ -29,8 +29,10 @@ from database import (
 )
 from sheets_service import (
     baca_spreadsheet,
+    baca_semua_tab_spreadsheet,
     tambah_baris_spreadsheet,
     update_sel_spreadsheet,
+    batch_update_spreadsheet,
     auto_catat_transaksi_sheet,
 )
 from web_search import cari_web, cek_cuaca
@@ -40,7 +42,6 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
-# Tool yang boleh diakses user publik (Discord) — data finansial/sheet/vault owner tetap terkunci
 PUBLIC_TOOL_NAMES = {"cek_cuaca", "cari_web", "cari_pengetahuan", "simpan_profil_user"}
 
 def bersihkan_teks(teks: str) -> str:
@@ -53,9 +54,20 @@ def bersihkan_teks(teks: str) -> str:
     return teks.strip()
 
 def _terjebak_basa_basi(teks: str) -> bool:
-    """Mendeteksi jika AI hanya bilang 'sebentar gw cek dulu' tanpa benar-benar memanggil tool."""
+    """Mendeteksi jika AI berhenti di kalimat basa-basi atau minta izin sebelum menyelesaikan tugas."""
     t = (teks or "").lower()
-    pola = ("sebentar", "gw cek", "gw cari", "coba gw", "tunggu ya", "bentar ya")
+    pola = (
+        "sebentar",
+        "gw cek",
+        "gw cari",
+        "coba gw",
+        "tunggu ya",
+        "bentar ya",
+        "mau gw lanjut",
+        "mau langsung gw",
+        "boleh gw lanjut",
+        "gw harus baca dulu",
+    )
     return any(p in t for p in pola)
 
 def bangun_system_prompt(
@@ -67,6 +79,8 @@ def bangun_system_prompt(
     """Menyusun instruksi sistem lengkap dengan waktu WIB, profil individu pengirim, dan memori owner."""
     wib = timezone(timedelta(hours=7))
     sekarang = datetime.now(wib).strftime("%A, %d %B %Y pukul %H:%M WIB")
+
+    nama_sapaan = "Argo" if (platform == "telegram" and mode == "private") else username
 
     try:
         profil_pengirim = ambil_profil_user(platform, user_id)
@@ -81,23 +95,22 @@ def bangun_system_prompt(
         teks_profil_user = "- Belum ada catatan profil khusus untuk user ini."
 
     aturan_bahasa = (
-        f"ATURAN GAYA BAHASA & KONTEKS (WAJIB DIPATUHI):\n"
+        f"ATURAN GAYA BAHASA & EKSEKUSI (WAJIB DIPATUHI):\n"
         f"- Selalu pakai kata ganti 'gw' dan 'lu' secara konsisten. DILARANG KERAS memakai kata 'saya', 'aku', 'kamu', atau 'Anda'.\n"
+        f"- Nama pengirim pesan saat ini adalah {nama_sapaan}. Jangan pernah memanggilnya dengan nama orang lain.\n"
         f"- JANGAN PERNAH memakai format markdown seperti **teks tebal**, *miring*, atau ### heading. Tulis teks biasa yang bersih.\n"
         f"- Kalau bikin daftar/list, cukup pakai tanda strip (-) atau angka (1., 2., 3.) tanpa tanda bintang.\n"
-        f"- SELALU perhatikan riwayat percakapan sebelumnya di channel ini! Jika pesan saat ini melanjutkan topik atau merujuk hal dari chat sebelumnya, jawab secara nyambung dan konsisten.\n"
-        f"- Di obrolan grup/channel, setiap pesan diawali nama pengirim seperti [NamaUser]: ... — bedakan tiap orang dan sesuaikan gaya/konteks jawaban dengan pengirim saat ini ({username}).\n"
-        f"- Jika {username} menyebutkan fakta pribadi baru (hobi, jurusan, preferensi, kebiasaan, nama panggilan, target), panggil tool simpan_profil_user agar lu inget khusus untuk {username} di masa depan.\n"
-        f"- DILARANG KERAS menjawab 'sebentar gw cek dulu' tanpa memanggil tool. Langsung eksekusi tool-nya sekarang!\n\n"
+        f"- SELALU perhatikan riwayat percakapan sebelumnya di channel ini agar obrolan nyambung.\n"
+        f"- DILARANG KERAS menjawab 'sebentar gw cek dulu' atau bertanya 'mau gw lanjut baca tab-tab itu sekarang?' sebelum selesai bekerja. Kalau user sudah kasih perintah, LANGSUNG eksekusi semua langkah sampai tuntas dalam satu giliran!\n\n"
     )
 
     if mode == "public":
         return (
             f"Lu adalah Alter Shark, asisten AI komunitas di server Discord yang cerdas, asik, dan nyambung diajak ngobrol.\n"
             f"Waktu saat ini: {sekarang}.\n"
-            f"Pengirim pesan saat ini: {username} (Platform: Discord).\n\n"
+            f"Pengirim pesan saat ini: {nama_sapaan} (Platform: Discord).\n\n"
             f"{aturan_bahasa}"
-            f"PROFIL PERSONAL PENGIRIM SAAT INI ({username}):\n"
+            f"PROFIL PERSONAL PENGIRIM SAAT INI ({nama_sapaan}):\n"
             f"{teks_profil_user}\n\n"
             f"ATURAN MODE PUBLIK (KEAMANAN KETAT):\n"
             f"- Lu TIDAK memiliki akses ke data keuangan, tugas pribadi, arsip file pribadi, memori pribadi, maupun Google Sheets milik pemilik bot.\n"
@@ -118,11 +131,10 @@ def bangun_system_prompt(
         teks_memori = "- Belum ada memori tersimpan."
 
     return (
-        f"Lu adalah Alter Shark, asisten AI pribadi yang cerdas, to the point, dan selalu nyambung dengan konteks percakapan.\n"
-        f"Waktu saat ini: {sekarang}.\n"
-        f"Pengirim pesan saat ini: {username}.\n\n"
+        f"Lu adalah Alter Shark, asisten AI pribadi milik {nama_sapaan} yang cerdas, cekatan, dan langsung mengeksekusi tugas.\n"
+        f"Waktu saat ini: {sekarang}.\n\n"
         f"{aturan_bahasa}"
-        f"PROFIL PERSONAL PENGIRIM ({username}):\n"
+        f"PROFIL PERSONAL PENGIRIM ({nama_sapaan}):\n"
         f"{teks_profil_user}\n\n"
         f"MEMORI JANGKA PANJANG OWNER (selalu gunakan sebagai konteks):\n"
         f"{teks_memori}\n\n"
@@ -130,7 +142,7 @@ def bangun_system_prompt(
         f"1. Gunakan tool keuangan untuk mencatat transaksi atau melihat ringkasan pengeluaran.\n"
         f"2. Gunakan tool tugas untuk mencatat jadwal/deadline, melihat daftar tugas, atau menandai tugas selesai.\n"
         f"3. Kalau user ngasih fakta penting, target, aturan budget, atau link Google Sheets beserta namanya, panggil tool simpan_memori otomatis.\n"
-        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika user mengirim link spreadsheet baru dan meminta menjalankan perintah, WAJIB panggil baca_spreadsheet terlebih dahulu untuk melihat struktur tab/kolomnya.\n"
+        f"4. ATURAN SPREADSHEET (WAJIB LANGSUNG EKSEKUSI): Jika user meminta menyinkronkan, membandingkan, atau mengedit data antar-tab di Google Sheets, LANGSUNG panggil baca_semua_tab_spreadsheet (1 kali panggil langsung dapat seluruh tab & baris bernomor), cocokkan datanya, lalu LANGSUNG panggil batch_update_spreadsheet untuk mengubah semua sel sekaligus. JANGAN pernah berhenti untuk bertanya minta izin lanjut!\n"
         f"5. Gunakan tool cek_cuaca untuk info cuaca dan cari_web untuk berita/fakta terbaru di internet.\n"
         f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file untuk mencari atau mengirim ulang file dari Telegram Vault.\n"
         f"7. Gunakan tool simpan_pengetahuan dan cari_pengetahuan untuk materi kuliah/catatan di Knowledge Base."
@@ -217,7 +229,7 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="simpan_profil_user",
-        description="Menyimpan fakta personalisasi spesifik milik pengguna yang sedang berbicara (hobi, jurusan, kesukaan, kebiasaan, nama panggilan) agar terpisah dari orang lain.",
+        description="Menyimpan fakta personalisasi spesifik milik pengguna yang sedang berbicara.",
         parameters={
             "type": "OBJECT",
             "properties": {
@@ -229,13 +241,24 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="baca_spreadsheet",
-        description="Membaca isi baris data dari Google Sheets milik pengguna maupun file .xlsx publik di Drive.",
+        description="Membaca isi baris data dari satu tab Google Sheets tertentu.",
         parameters={
             "type": "OBJECT",
             "properties": {
                 "nama_sheet": {"type": "STRING", "description": "Nama tab worksheet, default 'Sheet1'"},
-                "limit": {"type": "INTEGER", "description": "Jumlah maksimal baris yang dibaca"},
+                "limit": {"type": "INTEGER", "description": "Jumlah maksimal baris yang dibaca (default 150)"},
                 "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets/Drive tertentu (opsional)"},
+            },
+        },
+    ),
+    types.FunctionDeclaration(
+        name="baca_semua_tab_spreadsheet",
+        description="Membaca seluruh tab worksheet beserta nomor baris aslinya sekaligus dalam satu kali panggil. Gunakan ini jika perlu membandingkan atau menyinkronkan data antar-tab.",
+        parameters={
+            "type": "OBJECT",
+            "properties": {
+                "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets tertentu (opsional)"},
+                "limit_per_tab": {"type": "INTEGER", "description": "Maksimal baris per tab (default 150)"},
             },
         },
     ),
@@ -271,6 +294,30 @@ ALL_GEMINI_DECLARATIONS = [
         },
     ),
     types.FunctionDeclaration(
+        name="batch_update_spreadsheet",
+        description="Mengubah banyak sel sekaligus dalam satu tab Google Sheets dalam satu kali panggil. Gunakan ini saat mengupdate lebih dari 1 baris/sel.",
+        parameters={
+            "type": "OBJECT",
+            "properties": {
+                "updates": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "sel": {"type": "STRING", "description": "Koordinat sel target, misal 'E5'"},
+                            "nilai": {"type": "STRING", "description": "Nilai baru untuk sel tersebut"},
+                        },
+                        "required": ["sel", "nilai"],
+                    },
+                    "description": "Daftar pasangan koordinat sel dan nilai baru",
+                },
+                "nama_sheet": {"type": "STRING", "description": "Nama tab worksheet tujuan"},
+                "spreadsheet_url": {"type": "STRING", "description": "Link URL atau ID Google Sheets tertentu (opsional)"},
+            },
+            "required": ["updates", "nama_sheet"],
+        },
+    ),
+    types.FunctionDeclaration(
         name="cek_cuaca",
         description="Mengecek kondisi cuaca saat ini, suhu, kelembapan, dan prakiraan cuaca di kota atau wilayah tertentu.",
         parameters={
@@ -299,7 +346,7 @@ ALL_GEMINI_DECLARATIONS = [
         parameters={
             "type": "OBJECT",
             "properties": {
-                "kata_kunci": {"type": "STRING", "description": "Nama file atau kata kunci keterangan (kosongkan untuk melihat 20 file terbaru)"},
+                "kata_kunci": {"type": "STRING", "description": "Nama file atau kata kunci keterangan"},
             },
         },
     ),
@@ -469,13 +516,27 @@ ALL_OPENAI_TOOLS = [
         "type": "function",
         "function": {
             "name": "baca_spreadsheet",
-            "description": "Membaca isi baris data dari Google Sheets milik pengguna atau file .xlsx publik di Drive.",
+            "description": "Membaca isi baris data dari satu tab Google Sheets.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "nama_sheet": {"type": "string"},
                     "limit": {"type": "integer"},
                     "spreadsheet_url": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "baca_semua_tab_spreadsheet",
+            "description": "Membaca seluruh tab worksheet beserta nomor baris aslinya sekaligus.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "spreadsheet_url": {"type": "string"},
+                    "limit_per_tab": {"type": "integer"},
                 },
             },
         },
@@ -510,6 +571,32 @@ ALL_OPENAI_TOOLS = [
                     "spreadsheet_url": {"type": "string"},
                 },
                 "required": ["sel", "nilai"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "batch_update_spreadsheet",
+            "description": "Mengubah banyak sel sekaligus dalam satu tab Google Sheets.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "updates": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "sel": {"type": "string"},
+                                "nilai": {"type": "string"},
+                            },
+                            "required": ["sel", "nilai"],
+                        },
+                    },
+                    "nama_sheet": {"type": "string"},
+                    "spreadsheet_url": {"type": "string"},
+                },
+                "required": ["updates", "nama_sheet"],
             },
         },
     },
@@ -644,7 +731,7 @@ def eksekusi_tool(
     if mode == "public" and nama_fungsi not in PUBLIC_TOOL_NAMES:
         return {"status": "ditolak", "pesan": "Akses ditolak: fitur ini khusus pemilik bot."}
 
-    print(f"[Agent Action ({mode} | {username})] Menjalankan {nama_fungsi} -> {argumen}")
+    print(f"[Agent Action ({mode} | {username})] Menjalankan {nama_fungsi}")
     if nama_fungsi == "tambah_transaksi":
         hasil = tambah_transaksi(**argumen)
         auto_catat_transaksi_sheet(**argumen)
@@ -671,10 +758,14 @@ def eksekusi_tool(
         )
     elif nama_fungsi == "baca_spreadsheet":
         return baca_spreadsheet(**argumen)
+    elif nama_fungsi == "baca_semua_tab_spreadsheet":
+        return baca_semua_tab_spreadsheet(**argumen)
     elif nama_fungsi == "tambah_baris_spreadsheet":
         return tambah_baris_spreadsheet(**argumen)
     elif nama_fungsi == "update_sel_spreadsheet":
         return update_sel_spreadsheet(**argumen)
+    elif nama_fungsi == "batch_update_spreadsheet":
+        return batch_update_spreadsheet(**argumen)
     elif nama_fungsi == "cek_cuaca":
         return cek_cuaca(**argumen)
     elif nama_fungsi == "cari_web":
@@ -690,7 +781,6 @@ def eksekusi_tool(
     return {"error": f"Fungsi '{nama_fungsi}' tidak dikenal"}
 
 def _bangun_gemini_contents(riwayat: list, pesan_baru_berlabel: str) -> list:
-    """Menggabungkan riwayat obrolan channel + pesan baru secara aman tanpa bentrok urutan role Gemini."""
     giliran = []
     for item in riwayat:
         role = "model" if item["role"] == "assistant" else "user"
@@ -711,7 +801,6 @@ def _bangun_gemini_contents(riwayat: list, pesan_baru_berlabel: str) -> list:
     ]
 
 def _bangun_openai_messages(system_prompt: str, riwayat: list, pesan_baru_berlabel: str) -> list:
-    """Menyusun array messages untuk Groq / OpenRouter beserta riwayat percakapan channel."""
     messages = [{"role": "system", "content": system_prompt}]
     for item in riwayat:
         role = "assistant" if item["role"] == "assistant" else "user"
@@ -739,8 +828,8 @@ def coba_gemini(
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
 
-    sudah_panggil_tool = False
-    for step in range(5):
+    sudah_edit_atau_selesai = False
+    for step in range(12):
         response = gemini_client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=contents,
@@ -748,10 +837,11 @@ def coba_gemini(
         )
 
         if response.function_calls:
-            sudah_panggil_tool = True
             contents.append(response.candidates[0].content)
             response_parts = []
             for fc in response.function_calls:
+                if fc.name in ("batch_update_spreadsheet", "update_sel_spreadsheet", "tambah_baris_spreadsheet"):
+                    sudah_edit_atau_selesai = True
                 argumen = dict(fc.args) if fc.args else {}
                 hasil = eksekusi_tool(
                     fc.name,
@@ -768,12 +858,12 @@ def coba_gemini(
             contents.append(types.Content(role="user", parts=response_parts))
         else:
             teks = response.text or ""
-            if not sudah_panggil_tool and step == 0 and _terjebak_basa_basi(teks):
+            if not sudah_edit_atau_selesai and step < 3 and _terjebak_basa_basi(teks):
                 contents.append(response.candidates[0].content)
                 contents.append(
                     types.Content(
                         role="user",
-                        parts=[types.Part.from_text(text="Jangan cuma bilang sebentar. Langsung panggil tool-nya sekarang dan kasih hasilnya!")],
+                        parts=[types.Part.from_text(text="Jangan minta izin atau basa-basi. Langsung panggil tool-nya sekarang dan selesaikan semua perubahannya!")],
                     )
                 )
                 continue
@@ -836,8 +926,8 @@ def jalankan_agent(
                 print(f"[Router] Menghubungi {provider['nama']} ({mode} | {username})...")
                 messages = _bangun_openai_messages(system_prompt, riwayat, pesan_baru_berlabel)
 
-                sudah_panggil_tool = False
-                for step in range(5):
+                sudah_edit_atau_selesai = False
+                for step in range(12):
                     res = provider["client"].chat.completions.create(
                         model=provider["model"],
                         messages=messages,
@@ -847,7 +937,6 @@ def jalankan_agent(
                     msg = res.choices[0].message
 
                     if msg.tool_calls:
-                        sudah_panggil_tool = True
                         messages.append({
                             "role": "assistant",
                             "content": msg.content or "",
@@ -861,6 +950,8 @@ def jalankan_agent(
                             ],
                         })
                         for tc in msg.tool_calls:
+                            if tc.function.name in ("batch_update_spreadsheet", "update_sel_spreadsheet", "tambah_baris_spreadsheet"):
+                                sudah_edit_atau_selesai = True
                             hasil = eksekusi_tool(
                                 tc.function.name,
                                 json.loads(tc.function.arguments),
@@ -877,11 +968,11 @@ def jalankan_agent(
                             })
                     else:
                         teks = msg.content or ""
-                        if not sudah_panggil_tool and step == 0 and _terjebak_basa_basi(teks):
+                        if not sudah_edit_atau_selesai and step < 3 and _terjebak_basa_basi(teks):
                             messages.append({"role": "assistant", "content": teks})
                             messages.append({
                                 "role": "user",
-                                "content": "Jangan cuma bilang sebentar. Langsung panggil tool-nya sekarang dan kasih hasilnya!",
+                                "content": "Jangan minta izin atau basa-basi. Langsung panggil tool-nya sekarang dan selesaikan semua perubahannya!",
                             })
                             continue
 
@@ -897,7 +988,6 @@ def jalankan_agent(
     if jawaban_final is None:
         return "Maaf bro, semua layanan AI lagi limit kuota. Coba lagi bentar ya."
 
-    # Simpan turn percakapan ini ke Neon agar chat berikutnya tetap nyambung
     if channel_key:
         try:
             simpan_riwayat_chat(channel_key, "user", pesan_user, user_id=user_id, username=username)
@@ -938,7 +1028,6 @@ def jalankan_agent_gambar(
 
     jawaban_final = None
 
-    # 1. Coba Gemini Vision dulu
     try:
         print("[Router Vision] Menghubungi Gemini Vision...")
         contents = [
@@ -986,7 +1075,6 @@ def jalankan_agent_gambar(
     except Exception as e:
         print(f"[Router Vision] Gemini gagal ({e}). Lanjut fallback OpenRouter VL...")
 
-    # 2. Fallback ke OpenRouter NVIDIA Nemotron VL
     if jawaban_final is None:
         try:
             b64 = base64.b64encode(image_bytes).decode("utf-8")
