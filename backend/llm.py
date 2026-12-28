@@ -9,7 +9,7 @@ from google import genai
 from google.genai import types
 from openai import OpenAI
 from dotenv import load_dotenv
-from database import (
+from backend.database import (
     tambah_transaksi,
     cek_ringkasan_keuangan,
     tambah_tugas,
@@ -27,7 +27,7 @@ from database import (
     simpan_profil_user,
     ambil_profil_user,
 )
-from sheets_service import (
+from backend.sheets_service import (
     baca_spreadsheet,
     baca_semua_tab_spreadsheet,
     tambah_baris_spreadsheet,
@@ -35,7 +35,7 @@ from sheets_service import (
     batch_update_spreadsheet,
     auto_catat_transaksi_sheet,
 )
-from web_search import cari_web, cek_cuaca
+from backend.web_search import cari_web, cek_cuaca
 
 load_dotenv()
 
@@ -43,15 +43,28 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
 PUBLIC_TOOL_NAMES = {"cek_cuaca", "cari_web", "cari_pengetahuan", "simpan_profil_user"}
+MEMBER_TOOL_NAMES = {
+    "tambah_transaksi",
+    "cek_ringkasan_keuangan",
+    "tambah_tugas",
+    "daftar_tugas",
+    "selesaikan_tugas",
+    "cek_cuaca",
+    "cari_web",
+    "cari_pengetahuan",
+    "simpan_profil_user",
+}
+
 
 def bersihkan_teks(teks: str) -> str:
-    """Menghapus formatting markdown berantakan (**bold**, ### heading) agar bersih di Telegram & Discord."""
+    """Menghapus formatting markdown berantakan (**bold**, ### heading) agar bersih di Telegram, Discord & Web."""
     if not teks:
         return ""
     teks = re.sub(r"\*\*(.*?)\*\*", r"\1", teks)
     teks = re.sub(r"__(.*?)__", r"\1", teks)
     teks = re.sub(r"^#{1,6}\s*", "", teks, flags=re.MULTILINE)
     return teks.strip()
+
 
 def _terjebak_basa_basi(teks: str) -> bool:
     """Mendeteksi jika AI berhenti di kalimat basa-basi atau minta izin sebelum menyelesaikan tugas."""
@@ -69,6 +82,7 @@ def _terjebak_basa_basi(teks: str) -> bool:
         "gw harus baca dulu",
     )
     return any(p in t for p in pola)
+
 
 def bangun_system_prompt(
     mode: str = "private",
@@ -118,6 +132,19 @@ def bangun_system_prompt(
             f"- Gunakan simpan_profil_user untuk mengingat fakta personal tiap anggota Discord secara terpisah, cari_pengetahuan untuk materi kuliah, cek_cuaca untuk cuaca, dan cari_web untuk pencarian internet."
         )
 
+    if mode == "member":
+        return (
+            f"Lu adalah Alter Shark, asisten AI workspace pribadi milik {nama_sapaan} di Web Command Center.\n"
+            f"Waktu saat ini: {sekarang}.\n\n"
+            f"{aturan_bahasa}"
+            f"PROFIL PERSONAL PENGIRIM ({nama_sapaan}):\n"
+            f"{teks_profil_user}\n\n"
+            f"ATURAN WORKSPACE MEMBER:\n"
+            f"- Lu membantu {nama_sapaan} mencatat dan mengecek keuangan serta tugas pribadinya sendiri (terisolasi khusus untuk akun {nama_sapaan}).\n"
+            f"- Lu tidak memiliki akses ke memori internal owner, Telegram Vault owner, maupun Google Sheets owner.\n"
+            f"- Gunakan cari_pengetahuan untuk materi kuliah, cek_cuaca untuk cuaca, cari_web untuk pencarian internet, dan simpan_profil_user untuk preferensi {nama_sapaan}."
+        )
+
     try:
         daftar_memori = ambil_semua_memori()
     except Exception:
@@ -148,7 +175,7 @@ def bangun_system_prompt(
         f"7. Gunakan tool simpan_pengetahuan dan cari_pengetahuan untuk materi kuliah/catatan di Knowledge Base."
     )
 
-# Lapis 1: Client Resmi Google Gemini
+
 gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
 ALL_GEMINI_DECLARATIONS = [
@@ -253,7 +280,7 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="baca_semua_tab_spreadsheet",
-        description="Membaca seluruh tab worksheet beserta nomor baris aslinya sekaligus dalam satu kali panggil. Gunakan ini jika perlu membandingkan atau menyinkronkan data antar-tab.",
+        description="Membaca seluruh tab worksheet beserta nomor baris aslinya sekaligus dalam satu kali panggil.",
         parameters={
             "type": "OBJECT",
             "properties": {
@@ -295,7 +322,7 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="batch_update_spreadsheet",
-        description="Mengubah banyak sel sekaligus dalam satu tab Google Sheets dalam satu kali panggil. Gunakan ini saat mengupdate lebih dari 1 baris/sel.",
+        description="Mengubah banyak sel sekaligus dalam satu tab Google Sheets dalam satu kali panggil.",
         parameters={
             "type": "OBJECT",
             "properties": {
@@ -386,7 +413,6 @@ ALL_GEMINI_DECLARATIONS = [
     ),
 ]
 
-# Lapis 2 & 3: Fallback (Groq & OpenRouter)
 FALLBACK_PROVIDERS = [
     {
         "nama": "Groq (Qwen 3.8)",
@@ -679,16 +705,24 @@ ALL_OPENAI_TOOLS = [
     },
 ]
 
+
 def _get_gemini_tools(mode: str = "private") -> types.Tool:
     if mode == "public":
         decls = [d for d in ALL_GEMINI_DECLARATIONS if d.name in PUBLIC_TOOL_NAMES]
         return types.Tool(function_declarations=decls)
+    if mode == "member":
+        decls = [d for d in ALL_GEMINI_DECLARATIONS if d.name in MEMBER_TOOL_NAMES]
+        return types.Tool(function_declarations=decls)
     return types.Tool(function_declarations=ALL_GEMINI_DECLARATIONS)
+
 
 def _get_openai_tools(mode: str = "private") -> list:
     if mode == "public":
         return [t for t in ALL_OPENAI_TOOLS if t["function"]["name"] in PUBLIC_TOOL_NAMES]
+    if mode == "member":
+        return [t for t in ALL_OPENAI_TOOLS if t["function"]["name"] in MEMBER_TOOL_NAMES]
     return ALL_OPENAI_TOOLS
+
 
 def _kirim_file_ke_telegram(arsip_id: int, chat_id: int) -> dict:
     if not chat_id:
@@ -719,6 +753,7 @@ def _kirim_file_ke_telegram(arsip_id: int, chat_id: int) -> dict:
         return {"status": "berhasil", "nama_file": arsip["nama_file"]}
     return {"status": "gagal", "pesan": f"Telegram menolak pengiriman ulang: {res.text}"}
 
+
 def eksekusi_tool(
     nama_fungsi: str,
     argumen: dict,
@@ -727,23 +762,27 @@ def eksekusi_tool(
     platform: str = "telegram",
     user_id: str = "",
     username: str = "User",
+    db_user_id: int | None = None,
 ) -> dict:
     if mode == "public" and nama_fungsi not in PUBLIC_TOOL_NAMES:
         return {"status": "ditolak", "pesan": "Akses ditolak: fitur ini khusus pemilik bot."}
+    if mode == "member" and nama_fungsi not in MEMBER_TOOL_NAMES:
+        return {"status": "ditolak", "pesan": "Akses ditolak: fitur ini khusus pemilik workspace."}
 
     print(f"[Agent Action ({mode} | {username})] Menjalankan {nama_fungsi}")
     if nama_fungsi == "tambah_transaksi":
-        hasil = tambah_transaksi(**argumen)
-        auto_catat_transaksi_sheet(**argumen)
+        hasil = tambah_transaksi(**argumen, user_id=db_user_id)
+        if mode == "private":
+            auto_catat_transaksi_sheet(**argumen)
         return hasil
     elif nama_fungsi == "cek_ringkasan_keuangan":
-        return cek_ringkasan_keuangan()
+        return cek_ringkasan_keuangan(user_id=db_user_id)
     elif nama_fungsi == "tambah_tugas":
-        return tambah_tugas(**argumen)
+        return tambah_tugas(**argumen, user_id=db_user_id)
     elif nama_fungsi == "daftar_tugas":
-        return daftar_tugas(**argumen)
+        return daftar_tugas(**argumen, user_id=db_user_id)
     elif nama_fungsi == "selesaikan_tugas":
-        return selesaikan_tugas(**argumen)
+        return selesaikan_tugas(**argumen, user_id=db_user_id)
     elif nama_fungsi == "simpan_memori":
         return simpan_memori(**argumen)
     elif nama_fungsi == "hapus_memori":
@@ -780,6 +819,7 @@ def eksekusi_tool(
         return cari_pengetahuan(**argumen)
     return {"error": f"Fungsi '{nama_fungsi}' tidak dikenal"}
 
+
 def _bangun_gemini_contents(riwayat: list, pesan_baru_berlabel: str) -> list:
     giliran = []
     for item in riwayat:
@@ -800,6 +840,7 @@ def _bangun_gemini_contents(riwayat: list, pesan_baru_berlabel: str) -> list:
         for g in giliran
     ]
 
+
 def _bangun_openai_messages(system_prompt: str, riwayat: list, pesan_baru_berlabel: str) -> list:
     messages = [{"role": "system", "content": system_prompt}]
     for item in riwayat:
@@ -808,6 +849,7 @@ def _bangun_openai_messages(system_prompt: str, riwayat: list, pesan_baru_berlab
         messages.append({"role": role, "content": teks})
     messages.append({"role": "user", "content": pesan_baru_berlabel})
     return messages
+
 
 def coba_gemini(
     pesan_baru_berlabel: str,
@@ -818,6 +860,7 @@ def coba_gemini(
     platform: str = "telegram",
     user_id: str = "",
     username: str = "User",
+    db_user_id: int | None = None,
 ) -> str:
     t0 = time.time()
     print(f"[Router] Menghubungi Gemini ({mode} | {username})...")
@@ -851,6 +894,7 @@ def coba_gemini(
                     platform=platform,
                     user_id=user_id,
                     username=username,
+                    db_user_id=db_user_id,
                 )
                 response_parts.append(
                     types.Part.from_function_response(name=fc.name, response=hasil)
@@ -873,6 +917,7 @@ def coba_gemini(
 
     return "Permintaan selesai diproses."
 
+
 def jalankan_agent(
     pesan_user: str,
     chat_id: int = 0,
@@ -881,6 +926,7 @@ def jalankan_agent(
     platform: str = "telegram",
     user_id: str = "",
     username: str = "User",
+    db_user_id: int | None = None,
 ) -> str:
     if not channel_key and chat_id:
         channel_key = f"tg_{chat_id}"
@@ -902,7 +948,6 @@ def jalankan_agent(
 
     jawaban_final = None
 
-    # 1. Coba Gemini dulu
     try:
         jawaban_final = coba_gemini(
             pesan_baru_berlabel,
@@ -913,11 +958,11 @@ def jalankan_agent(
             platform=platform,
             user_id=user_id,
             username=username,
+            db_user_id=db_user_id,
         )
     except Exception as e:
         print(f"[Router] Gemini gagal ({e}). Lanjut fallback...")
 
-    # 2. Lanjut ke Groq lalu OpenRouter jika Gemini gagal
     if jawaban_final is None:
         openai_tools = _get_openai_tools(mode)
         for provider in FALLBACK_PROVIDERS:
@@ -960,6 +1005,7 @@ def jalankan_agent(
                                 platform=platform,
                                 user_id=user_id,
                                 username=username,
+                                db_user_id=db_user_id,
                             )
                             messages.append({
                                 "role": "tool",
@@ -997,6 +1043,7 @@ def jalankan_agent(
 
     return jawaban_final
 
+
 def jalankan_agent_gambar(
     pesan_user: str,
     image_bytes: bytes,
@@ -1006,6 +1053,7 @@ def jalankan_agent_gambar(
     platform: str = "telegram",
     user_id: str = "",
     username: str = "User",
+    db_user_id: int | None = None,
 ) -> str:
     """Memproses foto struk atau gambar memakai Gemini Vision (fallback NVIDIA Nemotron VL)."""
     if not channel_key and chat_id:
@@ -1064,6 +1112,7 @@ def jalankan_agent_gambar(
                         platform=platform,
                         user_id=user_id,
                         username=username,
+                        db_user_id=db_user_id,
                     )
                     response_parts.append(
                         types.Part.from_function_response(name=fc.name, response=hasil)
@@ -1118,6 +1167,7 @@ def jalankan_agent_gambar(
                         platform=platform,
                         user_id=user_id,
                         username=username,
+                        db_user_id=db_user_id,
                     )
                     messages.append({
                         "role": "tool",

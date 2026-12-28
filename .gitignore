@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 venv/
+.venv/
+*.zip
+repo_dump.txt

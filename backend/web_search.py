@@ -31,6 +31,7 @@ WMO_CODES = {
     99: "Badai petir lebat",
 }
 
+
 def cek_cuaca(lokasi: str) -> dict:
     """Mengecek cuaca real-time dan prakiraan hari ini/besok via Open-Meteo (100% gratis tanpa API key)."""
     try:
@@ -89,11 +90,11 @@ def cek_cuaca(lokasi: str) -> dict:
     except Exception as e:
         return {"status": "gagal", "pesan": f"Gagal mengambil data cuaca: {e}"}
 
+
 def cari_web(query: str, max_results: int = 5) -> dict:
     """Mencari informasi & berita terbaru di internet secara gratis (DuckDuckGo + Google News)."""
     hasil = []
 
-    # Lapis 1: DuckDuckGo Web Search (HTML)
     try:
         res = httpx.post(
             "https://html.duckduckgo.com/html/",
@@ -117,7 +118,6 @@ def cari_web(query: str, max_results: int = 5) -> dict:
     except Exception as e:
         print(f"[WebSearch DDG Warning] {e}")
 
-    # Lapis 2: Google News RSS Indonesia
     if len(hasil) < 3:
         try:
             rss_url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=id&gl=ID&ceid=ID:id"

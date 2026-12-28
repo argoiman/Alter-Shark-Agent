@@ -18,6 +18,7 @@ load_dotenv()
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
+
 def _ekstrak_sheet_id(link_atau_id: str) -> str:
     """Mengambil Spreadsheet/File ID dari URL Google Drive/Sheets lengkap maupun ID langsung."""
     teks = (link_atau_id or "").strip()
@@ -25,6 +26,7 @@ def _ekstrak_sheet_id(link_atau_id: str) -> str:
     if match:
         return match.group(1)
     return teks
+
 
 def _get_spreadsheet(spreadsheet_url: str = ""):
     """Membuka Google Spreadsheet asli dari link/ID parameter atau default GOOGLE_SHEET_ID."""
@@ -50,6 +52,7 @@ def _get_spreadsheet(spreadsheet_url: str = ""):
     except Exception as e:
         return None, str(e)
 
+
 def _cari_worksheet_fleksibel(ss, nama_sheet: str):
     """Mencari tab worksheet secara case-insensitive agar tidak gagal karena beda huruf besar/kecil."""
     daftar_ws = ss.worksheets()
@@ -60,6 +63,7 @@ def _cari_worksheet_fleksibel(ss, nama_sheet: str):
         if w.title.strip().lower() == target_lower:
             return w
     return daftar_ws[0]
+
 
 def _baca_xlsx_publik(target_id: str, nama_sheet: str = "", limit: int = 150, semua_tab: bool = False) -> dict:
     """Fallback membaca file .xlsx di Google Drive (Anyone with the link) menggunakan openpyxl."""
@@ -119,6 +123,7 @@ def _baca_xlsx_publik(target_id: str, nama_sheet: str = "", limit: int = 150, se
     except Exception as e:
         return {"status": "gagal", "pesan": f"Gagal membaca file .xlsx: {e}"}
 
+
 def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 150, spreadsheet_url: str = "") -> dict:
     """Membaca isi baris data dari satu tab Google Sheets maupun file .xlsx publik di Drive."""
     target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
@@ -150,6 +155,7 @@ def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 150, spreadsheet_u
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
 
+
 def baca_semua_tab_spreadsheet(spreadsheet_url: str = "", limit_per_tab: int = 150) -> dict:
     """Membaca seluruh tab worksheet sekaligus dalam satu kali panggil (termasuk nomor baris agar akurat saat edit)."""
     target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
@@ -171,7 +177,6 @@ def baca_semua_tab_spreadsheet(spreadsheet_url: str = "", limit_per_tab: int = 1
         for ws in ss.worksheets():
             daftar_tab.append(ws.title)
             rows = ws.get_all_values()[:limit_per_tab]
-            # Sertakan nomor baris asli (1-based) agar AI tidak salah koordinat sel saat batch_update
             baris_bernomor = [
                 {"baris_ke": idx + 1, "isi": row}
                 for idx, row in enumerate(rows)
@@ -191,6 +196,7 @@ def baca_semua_tab_spreadsheet(spreadsheet_url: str = "", limit_per_tab: int = 1
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
 
+
 def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
     """Menambahkan 1 baris baru di bagian paling bawah tab worksheet."""
     ss, err = _get_spreadsheet(spreadsheet_url)
@@ -208,6 +214,7 @@ def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", sprea
         }
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
+
 
 def update_sel_spreadsheet(sel: str, nilai: str, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
     """Mengubah isi satu sel tertentu (misal 'B2') pada worksheet."""
@@ -227,6 +234,7 @@ def update_sel_spreadsheet(sel: str, nilai: str, nama_sheet: str = "Sheet1", spr
         }
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
+
 
 def batch_update_spreadsheet(updates: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
     """Mengubah banyak sel sekaligus dalam satu kali panggil API Google Sheets."""
@@ -260,6 +268,7 @@ def batch_update_spreadsheet(updates: list, nama_sheet: str = "Sheet1", spreadsh
     except Exception as e:
         return {"status": "gagal", "pesan": str(e)}
 
+
 def auto_catat_transaksi_sheet(keterangan: str, nominal: int, kategori: str):
     """Otomatis menyalin transaksi baru ke tab 'Transaksi' di spreadsheet default jika dikonfigurasi."""
     if not os.getenv("GOOGLE_SHEET_ID", "").strip():
@@ -279,6 +288,7 @@ def auto_catat_transaksi_sheet(keterangan: str, nominal: int, kategori: str):
         ws.append_row([waktu_str, keterangan, nominal, kategori], value_input_option="USER_ENTERED")
     except Exception as e:
         print(f"[Sheets Sync Warning] {e}")
+
 
 def auto_catat_arsip_sheet(nama_file: str, tipe_file: str, ukuran_kb: int, telegram_file_id: str, keterangan: str):
     """Otomatis mencatat log upload file ke tab 'Arsip_File' di spreadsheet default jika dikonfigurasi."""
