@@ -10,7 +10,7 @@ def get_connection():
     return psycopg2.connect(DATABASE_URL)
 
 def init_db():
-    """Memastikan tabel transaksi, tugas, memori, dan arsip_file tersedia di Neon."""
+    """Memastikan tabel transaksi, tugas, memori, arsip_file, dan pengetahuan tersedia di Neon."""
     queries = [
         """
         CREATE TABLE IF NOT EXISTS transaksi (
@@ -48,6 +48,15 @@ def init_db():
             telegram_file_id TEXT NOT NULL,
             vault_message_id INTEGER DEFAULT 0,
             keterangan TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS pengetahuan (
+            id SERIAL PRIMARY KEY,
+            topik VARCHAR(150) NOT NULL,
+            sumber VARCHAR(150) DEFAULT 'Catatan Pribadi',
+            isi TEXT NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """,
@@ -284,3 +293,51 @@ def ambil_arsip_by_id(arsip_id: int) -> dict | None:
 def ambil_semua_arsip() -> list:
     """Untuk endpoint JSON Web Dashboard (tanpa mengekspos token)."""
     return cari_arsip_file("")["daftar_file"]
+
+# ================= MODUL KNOWLEDGE BASE / MATERI PUBLIK & PRIVAT (FASE 3) =================
+
+def simpan_pengetahuan(topik: str, isi: str, sumber: str = "Catatan User") -> dict:
+    """Menyimpan materi kuliah, rangkuman dokumen, atau catatan ke Knowledge Base Neon."""
+    query = """
+    INSERT INTO pengetahuan (topik, sumber, isi)
+    VALUES (%s, %s, %s)
+    RETURNING id, topik, sumber;
+    """
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, (topik, sumber, isi[:12000]))
+            row = cur.fetchone()
+        conn.commit()
+    return {"status": "tersimpan", "pengetahuan": dict(row)}
+
+def cari_pengetahuan(kata_kunci: str = "") -> dict:
+    """Mencari materi atau catatan di Knowledge Base (bisa diakses oleh Telegram maupun Bot Discord publik)."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if kata_kunci.strip():
+                pola = f"%{kata_kunci.strip()}%"
+                cur.execute(
+                    """
+                    SELECT id, topik, sumber, isi, TO_CHAR(created_at, 'DD Mon YYYY') AS tanggal
+                    FROM pengetahuan
+                    WHERE topik ILIKE %s OR isi ILIKE %s OR sumber ILIKE %s
+                    ORDER BY id DESC
+                    LIMIT 5;
+                    """,
+                    (pola, pola, pola),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, topik, sumber, LEFT(isi, 500) AS ringkasan, TO_CHAR(created_at, 'DD Mon YYYY') AS tanggal
+                    FROM pengetahuan
+                    ORDER BY id DESC
+                    LIMIT 10;
+                    """
+                )
+            rows = [dict(r) for r in cur.fetchall()]
+    return {"jumlah": len(rows), "hasil_materi": rows}
+
+def ambil_semua_pengetahuan() -> list:
+    """Untuk endpoint JSON Web Dashboard."""
+    return cari_pengetahuan("")["hasil_materi"]

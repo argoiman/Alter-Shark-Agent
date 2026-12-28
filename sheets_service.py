@@ -1,8 +1,11 @@
 import os
+import io
 import re
 import json
 import base64
 from datetime import datetime, timezone, timedelta
+import httpx
+import openpyxl
 import gspread
 from google.oauth2.service_account import Credentials
 from dotenv import load_dotenv
@@ -12,7 +15,7 @@ load_dotenv()
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 def _ekstrak_sheet_id(link_atau_id: str) -> str:
-    """Mengambil Spreadsheet ID dari URL Google Sheets lengkap maupun ID langsung."""
+    """Mengambil Spreadsheet/File ID dari URL Google Drive/Sheets lengkap maupun ID langsung."""
     teks = (link_atau_id or "").strip()
     match = re.search(r"/d/([a-zA-Z0-9-_]+)", teks)
     if match:
@@ -20,7 +23,7 @@ def _ekstrak_sheet_id(link_atau_id: str) -> str:
     return teks
 
 def _get_spreadsheet(spreadsheet_url: str = ""):
-    """Membuka Google Spreadsheet dari link/ID parameter atau default GOOGLE_SHEET_ID."""
+    """Membuka Google Spreadsheet asli dari link/ID parameter atau default GOOGLE_SHEET_ID."""
     raw_creds = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
 
@@ -41,33 +44,82 @@ def _get_spreadsheet(spreadsheet_url: str = ""):
         spreadsheet = client.open_by_key(target_id)
         return spreadsheet, None
     except Exception as e:
-        return None, f"Gagal membuka spreadsheet (pastikan sudah di-Share Editor ke email robot): {e}"
+        return None, str(e)
 
-def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 20, spreadsheet_url: str = "") -> dict:
-    """Membaca baris data dari tab worksheet tertentu di Google Sheets."""
+def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 25) -> dict:
+    """Fallback membaca file .xlsx di Google Drive (Anyone with the link) menggunakan openpyxl."""
+    export_url = f"https://docs.google.com/spreadsheets/d/{target_id}/export?format=xlsx"
+    try:
+        res = httpx.get(export_url, follow_redirects=True, timeout=15.0)
+        if res.status_code != 200 or b"<!DOCTYPE html>" in res.content[:200]:
+            return {
+                "status": "gagal",
+                "pesan": "File .xlsx tidak bisa diunduh. Pastikan akses link Drive diset 'Anyone with the link' (Siapa saja yang memiliki link).",
+            }
+
+        wb = openpyxl.load_workbook(io.BytesIO(res.content), data_only=True)
+        daftar_tab = wb.sheetnames
+        target_tab = nama_sheet if nama_sheet in daftar_tab else daftar_tab[0]
+        ws = wb[target_tab]
+
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            baris_str = ["" if cell is None else str(cell) for cell in row]
+            if any(c.strip() for c in baris_str):
+                rows.append(baris_str)
+            if len(rows) >= limit:
+                break
+
+        return {
+            "status": "berhasil",
+            "format_sumber": "Excel (.xlsx) via Drive Export",
+            "tab_dibaca": target_tab,
+            "semua_tab_tersedia": daftar_tab,
+            "total_baris_terbaca": len(rows),
+            "data": rows,
+            "catatan": "File ini berformat .xlsx sehingga hanya bisa dibaca. Jika ingin diedit otomatis oleh bot, buka file di Drive lalu klik File -> Save as Google Sheets dan Share Editor ke email robot.",
+        }
+    except Exception as e:
+        return {"status": "gagal", "pesan": f"Gagal membaca file .xlsx: {e}"}
+
+def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 25, spreadsheet_url: str = "") -> dict:
+    """Membaca baris data dari Google Sheets asli maupun file .xlsx publik di Google Drive."""
+    target_id = _ekstrak_sheet_id(spreadsheet_url) or _ekstrak_sheet_id(os.getenv("GOOGLE_SHEET_ID", ""))
     ss, err = _get_spreadsheet(spreadsheet_url)
+
     if err:
-        return {"status": "gagal", "pesan": err}
+        # Jika error karena file adalah .xlsx di Drive atau link publik belum di-share ke Service Account
+        if target_id and ("not supported for this document" in err.lower() or "403" in err or "404" in err or "permission" in err.lower()):
+            return _baca_xlsx_publik(target_id, nama_sheet=nama_sheet, limit=limit)
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
 
     try:
-        ws = ss.worksheet(nama_sheet)
+        daftar_tab = [w.title for w in ss.worksheets()]
+        target_tab = nama_sheet if nama_sheet in daftar_tab else daftar_tab[0]
+        ws = ss.worksheet(target_tab)
         rows = ws.get_all_values()
         return {
             "status": "berhasil",
+            "format_sumber": "Google Sheets Native",
             "nama_spreadsheet": ss.title,
-            "tab": nama_sheet,
+            "tab_dibaca": target_tab,
+            "semua_tab_tersedia": daftar_tab,
             "total_baris": len(rows),
             "data": rows[:limit],
         }
     except Exception as e:
-        daftar_tab = [w.title for w in ss.worksheets()]
-        return {"status": "gagal", "pesan": str(e), "tab_tersedia": daftar_tab}
+        return {"status": "gagal", "pesan": str(e)}
 
 def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
-    """Menambahkan 1 baris baru di bagian paling bawah tab worksheet."""
+    """Menambahkan 1 baris baru di bagian paling bawah tab worksheet (khusus Google Sheets native)."""
     ss, err = _get_spreadsheet(spreadsheet_url)
     if err:
-        return {"status": "gagal", "pesan": err}
+        if "not supported for this document" in err.lower():
+            return {
+                "status": "gagal",
+                "pesan": "File ini masih berformat Excel (.xlsx), sehingga Google API menolak pengeditan langsung. Buka file di Drive -> klik 'File' -> 'Save as Google Sheets', Share Editor ke email robot, lalu kirim link barunya.",
+            }
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet (pastikan sudah di-Share Editor ke email robot): {err}"}
 
     try:
         ws = ss.worksheet(nama_sheet)
@@ -82,10 +134,15 @@ def tambah_baris_spreadsheet(data_baris: list, nama_sheet: str = "Sheet1", sprea
         return {"status": "gagal", "pesan": str(e)}
 
 def update_sel_spreadsheet(sel: str, nilai: str, nama_sheet: str = "Sheet1", spreadsheet_url: str = "") -> dict:
-    """Mengubah isi satu sel tertentu (misal 'B2') pada worksheet."""
+    """Mengubah isi satu sel tertentu (misal 'B2') pada worksheet (khusus Google Sheets native)."""
     ss, err = _get_spreadsheet(spreadsheet_url)
     if err:
-        return {"status": "gagal", "pesan": err}
+        if "not supported for this document" in err.lower():
+            return {
+                "status": "gagal",
+                "pesan": "File ini masih berformat Excel (.xlsx), sehingga Google API menolak pengeditan sel langsung. Buka file di Drive -> klik 'File' -> 'Save as Google Sheets', Share Editor ke email robot, lalu kirim link barunya.",
+            }
+        return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet (pastikan sudah di-Share Editor ke email robot): {err}"}
 
     try:
         ws = ss.worksheet(nama_sheet)

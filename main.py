@@ -1,12 +1,13 @@
 import os
 import io
+import json
 import asyncio
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 import httpx
 from pypdf import PdfReader
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import Response
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from fastapi.responses import Response, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from database import (
@@ -17,9 +18,15 @@ from database import (
     simpan_arsip_file,
     ambil_semua_arsip,
     ambil_arsip_by_id,
+    ambil_semua_pengetahuan,
 )
 from sheets_service import auto_catat_arsip_sheet
 from llm import jalankan_agent, jalankan_agent_gambar
+from discord_service import (
+    verifikasi_signature_discord,
+    daftarkan_slash_commands,
+    proses_interaction_background,
+)
 
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -103,7 +110,6 @@ def proses_update_telegram(update: dict):
         ch_id = channel_post["chat"]["id"]
         ch_title = channel_post["chat"].get("title", "Private Channel")
         ch_text = (channel_post.get("text") or "").strip()
-        print(f"[Channel Post] {ch_title} (ID: {ch_id}): {ch_text}")
         if ch_text == "/id":
             httpx.post(
                 f"{TELEGRAM_API}/sendMessage",
@@ -231,7 +237,7 @@ def proses_update_telegram(update: dict):
                             f"Permintaan pengguna: {perintah}\n\n"
                             f"ISI DOKUMEN:\n{teks_dokumen}"
                         )
-                        balasan_ai = jalankan_agent(prompt_doc, chat_id=chat_id)
+                        balasan_ai = jalankan_agent(prompt_doc, chat_id=chat_id, mode="private")
                     else:
                         balasan_ai = (
                             f"File '{nama_file}' ({ukuran_kb} KB) berhasil diarsipkan. "
@@ -293,7 +299,7 @@ def proses_update_telegram(update: dict):
     # 6. Handler PESAN TEKS BIASA
     if "text" in message:
         user_text = message["text"]
-        balasan = jalankan_agent(user_text, chat_id=chat_id)
+        balasan = jalankan_agent(user_text, chat_id=chat_id, mode="private")
         httpx.post(
             f"{TELEGRAM_API}/sendMessage",
             json={"chat_id": chat_id, "text": balasan},
@@ -375,6 +381,11 @@ def get_arsip():
     ensure_db()
     return {"data": ambil_semua_arsip()}
 
+@app.get("/api/pengetahuan")
+def get_pengetahuan():
+    ensure_db()
+    return {"data": ambil_semua_pengetahuan()}
+
 @app.get("/api/file/{arsip_id}")
 def proxy_file_telegram(arsip_id: int):
     """Perantara aman untuk mengunduh/menampilkan file arsip tanpa membocorkan token bot."""
@@ -401,7 +412,7 @@ def proxy_file_telegram(arsip_id: int):
 
 @app.get("/setup-webhook")
 def setup_webhook(request: Request):
-    """Buka URL ini sekali di browser setelah deploy ke Vercel untuk mendaftarkan webhook."""
+    """Buka URL ini sekali di browser setelah deploy ke Vercel untuk mendaftarkan webhook Telegram."""
     init_db()
     base_url = str(request.base_url).rstrip("/").replace("http://", "https://")
     webhook_url = f"{base_url}/webhook/telegram"
@@ -426,3 +437,37 @@ def telegram_webhook(update: dict):
         print(f"[Webhook Error] {e}")
 
     return {"ok": True}
+
+# ================= ENDPOINT BOT DISCORD PUBLIK (FASE 3) =================
+
+@app.get("/setup-discord-commands")
+def setup_discord_commands():
+    """Buka URL ini sekali di browser untuk mendaftarkan Slash Commands (/tanya, /cuaca, /search, /materi) ke Discord."""
+    init_db()
+    return daftarkan_slash_commands()
+
+@app.post("/webhook/discord")
+async def discord_webhook(request: Request, background_tasks: BackgroundTasks):
+    """Menerima Discord HTTP Interactions Endpoint (verifikasi Ed25519 + Deferred Reply agar anti-timeout)."""
+    ensure_db()
+    raw_body = await request.body()
+    signature = request.headers.get("X-Signature-Ed25519", "")
+    timestamp = request.headers.get("X-Signature-Timestamp", "")
+
+    if not verifikasi_signature_discord(raw_body, signature, timestamp):
+        raise HTTPException(status_code=401, detail="Invalid Discord request signature")
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    interaction_type = payload.get("type")
+
+    # Type 1: PING dari Discord saat verifikasi URL Interactions Endpoint
+    if interaction_type == 1:
+        return JSONResponse(content={"type": 1})
+
+    # Type 2: APPLICATION_COMMAND (/tanya, /cuaca, /search, /materi)
+    if interaction_type == 2:
+        background_tasks.add_task(proses_interaction_background, payload)
+        # Type 5: DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE (langsung balas "Thinking..." < 0.2 detik)
+        return JSONResponse(content={"type": 5})
+
+    return JSONResponse(content={"type": 1})

@@ -9,3 +9,5 @@ gspread
 google-auth
 beautifulsoup4
 pypdf
+openpyxl
+PyNaCl
