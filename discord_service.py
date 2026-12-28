@@ -1,26 +1,46 @@
 import os
 import httpx
-from nacl.signing import VerifyKey
-from nacl.exceptions import BadSignatureError
 from dotenv import load_dotenv
 from llm import jalankan_agent, bersihkan_teks
 from web_search import cek_cuaca, cari_web
 from database import cari_pengetahuan
+
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+except ImportError:
+    Ed25519PublicKey = None
+
+try:
+    from nacl.signing import VerifyKey
+except ImportError:
+    VerifyKey = None
 
 load_dotenv()
 
 DISCORD_API = "https://discord.com/api/v10"
 
 def verifikasi_signature_discord(raw_body: bytes, signature: str, timestamp: str) -> bool:
-    """Memverifikasi tanda tangan Ed25519 resmi dari Discord (wajib untuk HTTP Interactions Endpoint)."""
+    """Memverifikasi tanda tangan Ed25519 resmi dari Discord tanpa bergantung pada satu library saja."""
     public_key = os.getenv("DISCORD_PUBLIC_KEY", "").strip()
     if not public_key or not signature or not timestamp:
         return False
+
+    pesan = timestamp.encode("utf-8") + raw_body
     try:
-        verify_key = VerifyKey(bytes.fromhex(public_key))
-        verify_key.verify(timestamp.encode("utf-8") + raw_body, bytes.fromhex(signature))
-        return True
-    except (BadSignatureError, ValueError):
+        sig_bytes = bytes.fromhex(signature)
+        key_bytes = bytes.fromhex(public_key)
+
+        if Ed25519PublicKey is not None:
+            Ed25519PublicKey.from_public_bytes(key_bytes).verify(sig_bytes, pesan)
+            return True
+
+        if VerifyKey is not None:
+            VerifyKey(key_bytes).verify(pesan, sig_bytes)
+            return True
+
+        print("[Discord Error] Library Ed25519 (cryptography/PyNaCl) tidak tersedia.")
+        return False
+    except Exception:
         return False
 
 def daftarkan_slash_commands() -> dict:
@@ -106,7 +126,6 @@ def proses_interaction_background(interaction: dict):
     username = user.get("username", "User")
     user_id = str(user.get("id", ""))
 
-    # Cek apakah user Discord adalah owner pribadi (opsional via DISCORD_OWNER_ID)
     owner_id = os.getenv("DISCORD_OWNER_ID", "").strip()
     mode_akses = "private" if (owner_id and user_id == owner_id) else "public"
 
@@ -145,6 +164,5 @@ def proses_interaction_background(interaction: dict):
 
     teks_final = bersihkan_teks(jawaban)[:1950] or "Selesai diproses."
 
-    # Edit pesan "Thinking..." awal menjadi jawaban final
     followup_url = f"{DISCORD_API}/webhooks/{app_id}/{token}/messages/@original"
     httpx.patch(followup_url, json={"content": teks_final}, timeout=15.0)

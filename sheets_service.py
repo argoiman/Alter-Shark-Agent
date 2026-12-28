@@ -5,7 +5,10 @@ import json
 import base64
 from datetime import datetime, timezone, timedelta
 import httpx
-import openpyxl
+try:
+    import openpyxl
+except ImportError:
+    openpyxl = None
 import gspread
 from google.oauth2.service_account import Credentials
 from dotenv import load_dotenv
@@ -48,14 +51,8 @@ def _get_spreadsheet(spreadsheet_url: str = ""):
 
 def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 25) -> dict:
     """Fallback membaca file .xlsx di Google Drive (Anyone with the link) menggunakan openpyxl."""
-    export_url = f"https://docs.google.com/spreadsheets/d/{target_id}/export?format=xlsx"
-    try:
-        res = httpx.get(export_url, follow_redirects=True, timeout=15.0)
-        if res.status_code != 200 or b"<!DOCTYPE html>" in res.content[:200]:
-            return {
-                "status": "gagal",
-                "pesan": "File .xlsx tidak bisa diunduh. Pastikan akses link Drive diset 'Anyone with the link' (Siapa saja yang memiliki link).",
-            }
+    if openpyxl is None:
+        return {"status": "gagal", "pesan": "Library openpyxl belum terpasang di server."}
 
         wb = openpyxl.load_workbook(io.BytesIO(res.content), data_only=True)
         daftar_tab = wb.sheetnames

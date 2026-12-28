@@ -449,7 +449,6 @@ def setup_discord_commands():
 @app.post("/webhook/discord")
 async def discord_webhook(request: Request, background_tasks: BackgroundTasks):
     """Menerima Discord HTTP Interactions Endpoint (verifikasi Ed25519 + Deferred Reply agar anti-timeout)."""
-    ensure_db()
     raw_body = await request.body()
     signature = request.headers.get("X-Signature-Ed25519", "")
     timestamp = request.headers.get("X-Signature-Timestamp", "")
@@ -460,14 +459,14 @@ async def discord_webhook(request: Request, background_tasks: BackgroundTasks):
     payload = json.loads(raw_body.decode("utf-8"))
     interaction_type = payload.get("type")
 
-    # Type 1: PING dari Discord saat verifikasi URL Interactions Endpoint
+    # Type 1: PING dari Discord saat verifikasi URL Interactions Endpoint (balas instan)
     if interaction_type == 1:
         return JSONResponse(content={"type": 1})
 
     # Type 2: APPLICATION_COMMAND (/tanya, /cuaca, /search, /materi)
     if interaction_type == 2:
+        ensure_db()
         background_tasks.add_task(proses_interaction_background, payload)
-        # Type 5: DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE (langsung balas "Thinking..." < 0.2 detik)
         return JSONResponse(content={"type": 5})
 
     return JSONResponse(content={"type": 1})
