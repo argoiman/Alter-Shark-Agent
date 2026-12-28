@@ -10,6 +10,85 @@ HEADERS = {
     )
 }
 
+WMO_CODES = {
+    0: "Cerah",
+    1: "Cerah berawan",
+    2: "Berawan sebagian",
+    3: "Mendung / berawan tebal",
+    45: "Berkabut",
+    48: "Kabut tebal",
+    51: "Gerimis ringan",
+    53: "Gerimis sedang",
+    55: "Gerimis lebat",
+    61: "Hujan ringan",
+    63: "Hujan sedang",
+    65: "Hujan lebat",
+    80: "Hujan lokal ringan",
+    81: "Hujan lokal sedang",
+    82: "Hujan lokal deras",
+    95: "Hujan petir",
+    96: "Hujan petir disertai angin kencang",
+    99: "Badai petir lebat",
+}
+
+def cek_cuaca(lokasi: str) -> dict:
+    """Mengecek cuaca real-time dan prakiraan hari ini/besok via Open-Meteo (100% gratis tanpa API key)."""
+    try:
+        geo_res = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": lokasi, "count": 1, "language": "id", "format": "json"},
+            timeout=8.0,
+        )
+        geo_data = geo_res.json().get("results")
+        if not geo_data:
+            return {"status": "gagal", "pesan": f"Lokasi '{lokasi}' tidak ditemukan."}
+
+        tempat = geo_data[0]
+        lat, lon = tempat["latitude"], tempat["longitude"]
+        nama_resmi = f"{tempat.get('name')}, {tempat.get('admin1', '')}, {tempat.get('country', '')}".strip(", ")
+
+        wx_res = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "timezone": "Asia/Jakarta",
+                "forecast_days": 2,
+            },
+            timeout=8.0,
+        )
+        wx = wx_res.json()
+        curr = wx.get("current", {})
+        daily = wx.get("daily", {})
+
+        kondisi_sekarang = WMO_CODES.get(curr.get("weather_code", -1), "Berawan")
+        prakiraan = []
+        for i, tgl in enumerate(daily.get("time", [])):
+            prakiraan.append({
+                "tanggal": tgl,
+                "kondisi": WMO_CODES.get(daily["weather_code"][i], "Berawan"),
+                "suhu_min_c": daily["temperature_2m_min"][i],
+                "suhu_max_c": daily["temperature_2m_max"][i],
+                "peluang_hujan_persen": daily["precipitation_probability_max"][i],
+            })
+
+        return {
+            "status": "berhasil",
+            "lokasi": nama_resmi,
+            "cuaca_saat_ini": {
+                "kondisi": kondisi_sekarang,
+                "suhu_c": curr.get("temperature_2m"),
+                "terasa_seperti_c": curr.get("apparent_temperature"),
+                "kelembapan_persen": curr.get("relative_humidity_2m"),
+                "kecepatan_angin_kmh": curr.get("wind_speed_10m"),
+            },
+            "prakiraan_harian": prakiraan,
+        }
+    except Exception as e:
+        return {"status": "gagal", "pesan": f"Gagal mengambil data cuaca: {e}"}
+
 def cari_web(query: str, max_results: int = 5) -> dict:
     """Mencari informasi & berita terbaru di internet secara gratis (DuckDuckGo + Google News)."""
     hasil = []
@@ -38,7 +117,7 @@ def cari_web(query: str, max_results: int = 5) -> dict:
     except Exception as e:
         print(f"[WebSearch DDG Warning] {e}")
 
-    # Lapis 2: Google News RSS Indonesia (Sangat akurat untuk berita terkini, cuaca, & update harian)
+    # Lapis 2: Google News RSS Indonesia
     if len(hasil) < 3:
         try:
             rss_url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=id&gl=ID&ceid=ID:id"

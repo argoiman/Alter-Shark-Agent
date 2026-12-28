@@ -10,7 +10,7 @@ def get_connection():
     return psycopg2.connect(DATABASE_URL)
 
 def init_db():
-    """Memastikan tabel transaksi, tugas, memori, arsip_file, dan pengetahuan tersedia di Neon."""
+    """Memastikan seluruh tabel transaksi, tugas, memori, arsip, pengetahuan, chat, dan profil tersedia di Neon."""
     queries = [
         """
         CREATE TABLE IF NOT EXISTS transaksi (
@@ -60,6 +60,34 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """,
+        """
+        CREATE TABLE IF NOT EXISTS riwayat_chat (
+            id SERIAL PRIMARY KEY,
+            channel_key VARCHAR(120) NOT NULL,
+            user_id VARCHAR(64) DEFAULT '',
+            username VARCHAR(100) DEFAULT 'User',
+            role VARCHAR(20) NOT NULL,
+            pesan TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_riwayat_chat_channel ON riwayat_chat (channel_key, id DESC);
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS profil_user (
+            id SERIAL PRIMARY KEY,
+            platform VARCHAR(20) NOT NULL,
+            user_id VARCHAR(64) NOT NULL,
+            username VARCHAR(100) DEFAULT '',
+            kategori VARCHAR(50) DEFAULT 'Umum',
+            fakta TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_profil_user_lookup ON profil_user (platform, user_id);
+        """,
     ]
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -70,7 +98,6 @@ def init_db():
 # ================= MODUL TRANSAKSI (FASE 1) =================
 
 def tambah_transaksi(keterangan: str, nominal: int, kategori: str) -> dict:
-    """Menyimpan pengeluaran baru ke database Neon."""
     query = """
     INSERT INTO transaksi (keterangan, nominal, kategori)
     VALUES (%s, %s, %s)
@@ -90,7 +117,6 @@ def tambah_transaksi(keterangan: str, nominal: int, kategori: str) -> dict:
     }
 
 def cek_ringkasan_keuangan() -> dict:
-    """Menghitung total pengeluaran dan mengambil 5 transaksi terakhir."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT COALESCE(SUM(nominal), 0) AS total FROM transaksi;")
@@ -110,7 +136,6 @@ def cek_ringkasan_keuangan() -> dict:
     }
 
 def ambil_semua_transaksi() -> list:
-    """Untuk endpoint JSON Web Dashboard InfinityFree."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
@@ -124,7 +149,6 @@ def ambil_semua_transaksi() -> list:
 # ================= MODUL TUGAS & JADWAL (FASE 2) =================
 
 def tambah_tugas(judul: str, deadline: str = "Belum ditentukan", deskripsi: str = "") -> dict:
-    """Menyimpan tugas atau jadwal baru ke Neon."""
     query = """
     INSERT INTO tugas (judul, deskripsi, deadline, status)
     VALUES (%s, %s, %s, 'pending')
@@ -138,7 +162,6 @@ def tambah_tugas(judul: str, deadline: str = "Belum ditentukan", deskripsi: str 
     return {"status": "berhasil", "tugas": dict(row)}
 
 def daftar_tugas(status: str = "pending") -> dict:
-    """Mengambil daftar tugas berdasarkan status ('pending', 'selesai', atau 'semua')."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if status == "semua":
@@ -160,7 +183,6 @@ def daftar_tugas(status: str = "pending") -> dict:
     return {"filter_status": status, "jumlah": len(rows), "daftar_tugas": rows}
 
 def selesaikan_tugas(tugas_id: int) -> dict:
-    """Menandai tugas sebagai selesai berdasarkan ID-nya."""
     query = """
     UPDATE tugas
     SET status = 'selesai'
@@ -177,13 +199,11 @@ def selesaikan_tugas(tugas_id: int) -> dict:
     return {"status": "berhasil", "tugas": dict(row)}
 
 def ambil_semua_tugas() -> list:
-    """Untuk endpoint JSON Web Dashboard."""
     return daftar_tugas("semua")["daftar_tugas"]
 
-# ================= MODUL LONG-TERM MEMORY (FASE 2) =================
+# ================= MODUL LONG-TERM MEMORY OWNER (FASE 2) =================
 
 def simpan_memori(kategori: str, isi: str) -> dict:
-    """Menyimpan fakta atau preferensi jangka panjang pengguna ke Neon."""
     query = """
     INSERT INTO memori (kategori, isi)
     VALUES (%s, %s)
@@ -197,7 +217,6 @@ def simpan_memori(kategori: str, isi: str) -> dict:
     return {"status": "tersimpan", "memori": dict(row)}
 
 def ambil_semua_memori() -> list:
-    """Mengambil seluruh memori jangka panjang untuk dimuat ke System Prompt AI."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
@@ -209,7 +228,6 @@ def ambil_semua_memori() -> list:
             return [dict(r) for r in cur.fetchall()]
 
 def hapus_memori(memori_id: int) -> dict:
-    """Menghapus memori jangka panjang berdasarkan ID."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM memori WHERE id = %s RETURNING id;", (memori_id,))
@@ -229,7 +247,6 @@ def simpan_arsip_file(
     vault_message_id: int = 0,
     keterangan: str = "",
 ) -> dict:
-    """Menyimpan metadata file (tanpa file biner) yang diarsipkan ke Telegram Vault."""
     query = """
     INSERT INTO arsip_file (nama_file, tipe_file, ukuran_kb, telegram_file_id, vault_message_id, keterangan)
     VALUES (%s, %s, %s, %s, %s, %s)
@@ -246,7 +263,6 @@ def simpan_arsip_file(
     return {"status": "tersimpan", "arsip": dict(row)}
 
 def cari_arsip_file(kata_kunci: str = "") -> dict:
-    """Mencari file yang pernah diunggah berdasarkan nama file atau keterangan."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if kata_kunci.strip():
@@ -276,7 +292,6 @@ def cari_arsip_file(kata_kunci: str = "") -> dict:
     return {"jumlah": len(rows), "daftar_file": rows}
 
 def ambil_arsip_by_id(arsip_id: int) -> dict | None:
-    """Mengambil detail satu file arsip termasuk telegram_file_id untuk dikirim ulang."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
@@ -291,13 +306,11 @@ def ambil_arsip_by_id(arsip_id: int) -> dict | None:
     return dict(row) if row else None
 
 def ambil_semua_arsip() -> list:
-    """Untuk endpoint JSON Web Dashboard (tanpa mengekspos token)."""
     return cari_arsip_file("")["daftar_file"]
 
-# ================= MODUL KNOWLEDGE BASE / MATERI PUBLIK & PRIVAT (FASE 3) =================
+# ================= MODUL KNOWLEDGE BASE (FASE 3) =================
 
 def simpan_pengetahuan(topik: str, isi: str, sumber: str = "Catatan User") -> dict:
-    """Menyimpan materi kuliah, rangkuman dokumen, atau catatan ke Knowledge Base Neon."""
     query = """
     INSERT INTO pengetahuan (topik, sumber, isi)
     VALUES (%s, %s, %s)
@@ -311,7 +324,6 @@ def simpan_pengetahuan(topik: str, isi: str, sumber: str = "Catatan User") -> di
     return {"status": "tersimpan", "pengetahuan": dict(row)}
 
 def cari_pengetahuan(kata_kunci: str = "") -> dict:
-    """Mencari materi atau catatan di Knowledge Base (bisa diakses oleh Telegram maupun Bot Discord publik)."""
     with get_connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             if kata_kunci.strip():
@@ -339,5 +351,99 @@ def cari_pengetahuan(kata_kunci: str = "") -> dict:
     return {"jumlah": len(rows), "hasil_materi": rows}
 
 def ambil_semua_pengetahuan() -> list:
-    """Untuk endpoint JSON Web Dashboard."""
     return cari_pengetahuan("")["hasil_materi"]
+
+# ================= MODUL KONTEKS CHAT GRUP/CHANNEL & PERSONALISASI PER USER =================
+
+def simpan_riwayat_chat(channel_key: str, role: str, pesan: str, user_id: str = "", username: str = "User"):
+    """Menyimpan pesan ke riwayat percakapan (berbagi konteks dalam 1 channel/grup) & memangkas log lama."""
+    if not channel_key or not pesan.strip():
+        return
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO riwayat_chat (channel_key, user_id, username, role, pesan)
+                VALUES (%s, %s, %s, %s, %s);
+                """,
+                (channel_key, str(user_id), username[:100], role, pesan[:4000]),
+            )
+            # Sisakan 30 pesan terakhir per channel agar Neon tetap ringan
+            cur.execute(
+                """
+                DELETE FROM riwayat_chat
+                WHERE channel_key = %s
+                  AND id NOT IN (
+                      SELECT id FROM riwayat_chat
+                      WHERE channel_key = %s
+                      ORDER BY id DESC
+                      LIMIT 30
+                  );
+                """,
+                (channel_key, channel_key),
+            )
+        conn.commit()
+
+def ambil_riwayat_chat(channel_key: str, limit: int = 12) -> list:
+    """Mengambil N pesan terakhir di channel/chat tersebut secara kronologis (terlama ke terbaru)."""
+    if not channel_key:
+        return []
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT user_id, username, role, pesan
+                FROM riwayat_chat
+                WHERE channel_key = %s
+                ORDER BY id DESC
+                LIMIT %s;
+                """,
+                (channel_key, limit),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+    rows.reverse()
+    return rows
+
+def hapus_riwayat_chat(channel_key: str) -> dict:
+    """Menghapus riwayat obrolan pada satu channel/chat tertentu."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM riwayat_chat WHERE channel_key = %s;", (channel_key,))
+        conn.commit()
+    return {"status": "berhasil", "pesan": "Konteks obrolan channel ini sudah di-reset."}
+
+def simpan_profil_user(platform: str, user_id: str, username: str, kategori: str, fakta: str) -> dict:
+    """Menyimpan fakta personalisasi spesifik milik satu individu (terpisah per user_id)."""
+    if not user_id:
+        return {"status": "gagal", "pesan": "User ID tidak terdeteksi."}
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                INSERT INTO profil_user (platform, user_id, username, kategori, fakta)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, username, kategori, fakta;
+                """,
+                (platform, str(user_id), username[:100], kategori[:50], fakta[:1000]),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return {"status": "tersimpan", "profil": dict(row)}
+
+def ambil_profil_user(platform: str, user_id: str) -> list:
+    """Mengambil catatan personalisasi milik satu user tertentu."""
+    if not user_id:
+        return []
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, username, kategori, fakta
+                FROM profil_user
+                WHERE platform = %s AND user_id = %s
+                ORDER BY id ASC
+                LIMIT 25;
+                """,
+                (platform, str(user_id)),
+            )
+            return [dict(r) for r in cur.fetchall()]

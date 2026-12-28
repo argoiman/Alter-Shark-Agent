@@ -22,6 +22,10 @@ from database import (
     ambil_arsip_by_id,
     simpan_pengetahuan,
     cari_pengetahuan,
+    simpan_riwayat_chat,
+    ambil_riwayat_chat,
+    simpan_profil_user,
+    ambil_profil_user,
 )
 from sheets_service import (
     baca_spreadsheet,
@@ -36,8 +40,8 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
-# Daftar tool yang boleh diakses oleh user publik (Discord) — data pribadi terkunci total!
-PUBLIC_TOOL_NAMES = {"cek_cuaca", "cari_web", "cari_pengetahuan"}
+# Tool yang boleh diakses user publik (Discord) — data finansial/sheet/vault owner tetap terkunci
+PUBLIC_TOOL_NAMES = {"cek_cuaca", "cari_web", "cari_pengetahuan", "simpan_profil_user"}
 
 def bersihkan_teks(teks: str) -> str:
     """Menghapus formatting markdown berantakan (**bold**, ### heading) agar bersih di Telegram & Discord."""
@@ -54,28 +58,51 @@ def _terjebak_basa_basi(teks: str) -> bool:
     pola = ("sebentar", "gw cek", "gw cari", "coba gw", "tunggu ya", "bentar ya")
     return any(p in t for p in pola)
 
-def bangun_system_prompt(mode: str = "private") -> str:
-    """Menyusun instruksi sistem sesuai hak akses ('private' untuk pemilik vs 'public' untuk Discord)."""
+def bangun_system_prompt(
+    mode: str = "private",
+    platform: str = "telegram",
+    user_id: str = "",
+    username: str = "User",
+) -> str:
+    """Menyusun instruksi sistem lengkap dengan waktu WIB, profil individu pengirim, dan memori owner."""
     wib = timezone(timedelta(hours=7))
     sekarang = datetime.now(wib).strftime("%A, %d %B %Y pukul %H:%M WIB")
 
+    try:
+        profil_pengirim = ambil_profil_user(platform, user_id)
+    except Exception:
+        profil_pengirim = []
+
+    if profil_pengirim:
+        teks_profil_user = "\n".join(
+            [f"- ({p['kategori']}) {p['fakta']}" for p in profil_pengirim]
+        )
+    else:
+        teks_profil_user = "- Belum ada catatan profil khusus untuk user ini."
+
     aturan_bahasa = (
-        f"ATURAN GAYA BAHASA & FORMAT (WAJIB DIPATUHI):\n"
+        f"ATURAN GAYA BAHASA & KONTEKS (WAJIB DIPATUHI):\n"
         f"- Selalu pakai kata ganti 'gw' dan 'lu' secara konsisten. DILARANG KERAS memakai kata 'saya', 'aku', 'kamu', atau 'Anda'.\n"
-        f"- JANGAN PERNAH memakai format markdown seperti **teks tebal**, *miring*, atau ### heading. Tulis teks biasa yang bersih dan rapi.\n"
+        f"- JANGAN PERNAH memakai format markdown seperti **teks tebal**, *miring*, atau ### heading. Tulis teks biasa yang bersih.\n"
         f"- Kalau bikin daftar/list, cukup pakai tanda strip (-) atau angka (1., 2., 3.) tanpa tanda bintang.\n"
-        f"- DILARANG KERAS menjawab 'sebentar gw cek dulu' atau 'coba gw cari dulu' tanpa memanggil tool. Kalau butuh data, LANGSUNG panggil tool-nya sekarang juga!\n\n"
+        f"- SELALU perhatikan riwayat percakapan sebelumnya di channel ini! Jika pesan saat ini melanjutkan topik atau merujuk hal dari chat sebelumnya, jawab secara nyambung dan konsisten.\n"
+        f"- Di obrolan grup/channel, setiap pesan diawali nama pengirim seperti [NamaUser]: ... — bedakan tiap orang dan sesuaikan gaya/konteks jawaban dengan pengirim saat ini ({username}).\n"
+        f"- Jika {username} menyebutkan fakta pribadi baru (hobi, jurusan, preferensi, kebiasaan, nama panggilan, target), panggil tool simpan_profil_user agar lu inget khusus untuk {username} di masa depan.\n"
+        f"- DILARANG KERAS menjawab 'sebentar gw cek dulu' tanpa memanggil tool. Langsung eksekusi tool-nya sekarang!\n\n"
     )
 
     if mode == "public":
         return (
-            f"Lu adalah Alter Shark, asisten AI komunitas di server Discord yang cerdas, ramah, dan to the point.\n"
-            f"Waktu saat ini: {sekarang}.\n\n"
+            f"Lu adalah Alter Shark, asisten AI komunitas di server Discord yang cerdas, asik, dan nyambung diajak ngobrol.\n"
+            f"Waktu saat ini: {sekarang}.\n"
+            f"Pengirim pesan saat ini: {username} (Platform: Discord).\n\n"
             f"{aturan_bahasa}"
+            f"PROFIL PERSONAL PENGIRIM SAAT INI ({username}):\n"
+            f"{teks_profil_user}\n\n"
             f"ATURAN MODE PUBLIK (KEAMANAN KETAT):\n"
-            f"- Lu sedang melayani user publik di Discord. Lu TIDAK memiliki akses ke data keuangan, tugas, arsip file pribadi, memori pribadi, maupun Google Sheets milik pemilik bot.\n"
-            f"- Jika ada yang mencoba memancing atau meminta data pribadi pemilik bot, tolak dengan santai.\n"
-            f"- Gunakan tool cari_pengetahuan untuk mencari catatan/materi kuliah, cek_cuaca untuk info cuaca, dan cari_web untuk berita/info internet."
+            f"- Lu TIDAK memiliki akses ke data keuangan, tugas pribadi, arsip file pribadi, memori pribadi, maupun Google Sheets milik pemilik bot.\n"
+            f"- Jika ada yang meminta data pribadi pemilik bot, tolak dengan santai.\n"
+            f"- Gunakan simpan_profil_user untuk mengingat fakta personal tiap anggota Discord secara terpisah, cari_pengetahuan untuk materi kuliah, cek_cuaca untuk cuaca, dan cari_web untuk pencarian internet."
         )
 
     try:
@@ -91,20 +118,22 @@ def bangun_system_prompt(mode: str = "private") -> str:
         teks_memori = "- Belum ada memori tersimpan."
 
     return (
-        f"Lu adalah Alter Shark, asisten AI pribadi yang cerdas, to the point, dan asik diajak ngobrol.\n"
-        f"Waktu saat ini: {sekarang}.\n\n"
+        f"Lu adalah Alter Shark, asisten AI pribadi yang cerdas, to the point, dan selalu nyambung dengan konteks percakapan.\n"
+        f"Waktu saat ini: {sekarang}.\n"
+        f"Pengirim pesan saat ini: {username}.\n\n"
         f"{aturan_bahasa}"
-        f"MEMORI JANGKA PANJANG PENGGUNA (selalu gunakan sebagai konteks):\n"
+        f"PROFIL PERSONAL PENGIRIM ({username}):\n"
+        f"{teks_profil_user}\n\n"
+        f"MEMORI JANGKA PANJANG OWNER (selalu gunakan sebagai konteks):\n"
         f"{teks_memori}\n\n"
         f"ATURAN KERJA:\n"
         f"1. Gunakan tool keuangan untuk mencatat transaksi atau melihat ringkasan pengeluaran.\n"
         f"2. Gunakan tool tugas untuk mencatat jadwal/deadline, melihat daftar tugas, atau menandai tugas selesai.\n"
-        f"3. Kalau user ngasih fakta penting, target, aturan budget, preferensi, atau link Google Sheets beserta namanya, "
-        f"panggil tool simpan_memori otomatis biar lu inget seterusnya.\n"
-        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika user mengirim link spreadsheet baru dan meminta menjalankan perintah, WAJIB panggil baca_spreadsheet terlebih dahulu untuk melihat struktur tab/kolomnya sebelum mengedit.\n"
-        f"5. Gunakan tool cek_cuaca kalau user nanya cuaca di suatu daerah/kota, dan cari_web kalau user nanya berita/fakta terbaru di internet.\n"
-        f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file kalau user nyari atau minta dikirim ulang foto/dokumen dari Telegram Vault.\n"
-        f"7. Gunakan tool simpan_pengetahuan dan cari_pengetahuan untuk menyimpan atau mencari materi kuliah/catatan penting ke Knowledge Base."
+        f"3. Kalau user ngasih fakta penting, target, aturan budget, atau link Google Sheets beserta namanya, panggil tool simpan_memori otomatis.\n"
+        f"4. Gunakan tool spreadsheet untuk membaca, menambah baris, atau mengedit Google Sheets. Jika user mengirim link spreadsheet baru dan meminta menjalankan perintah, WAJIB panggil baca_spreadsheet terlebih dahulu untuk melihat struktur tab/kolomnya.\n"
+        f"5. Gunakan tool cek_cuaca untuk info cuaca dan cari_web untuk berita/fakta terbaru di internet.\n"
+        f"6. Gunakan tool cari_arsip_file dan kirim_ulang_file untuk mencari atau mengirim ulang file dari Telegram Vault.\n"
+        f"7. Gunakan tool simpan_pengetahuan dan cari_pengetahuan untuk materi kuliah/catatan di Knowledge Base."
     )
 
 # Lapis 1: Client Resmi Google Gemini
@@ -165,7 +194,7 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="simpan_memori",
-        description="Menyimpan fakta penting jangka panjang, target, batas budget, link spreadsheet, atau preferensi pengguna.",
+        description="Menyimpan fakta penting jangka panjang milik owner, target, batas budget, atau link spreadsheet.",
         parameters={
             "type": "OBJECT",
             "properties": {
@@ -177,13 +206,25 @@ ALL_GEMINI_DECLARATIONS = [
     ),
     types.FunctionDeclaration(
         name="hapus_memori",
-        description="Menghapus memori jangka panjang yang sudah tidak relevan berdasarkan ID-nya.",
+        description="Menghapus memori jangka panjang berdasarkan ID-nya.",
         parameters={
             "type": "OBJECT",
             "properties": {
                 "memori_id": {"type": "INTEGER", "description": "ID memori yang akan dihapus"},
             },
             "required": ["memori_id"],
+        },
+    ),
+    types.FunctionDeclaration(
+        name="simpan_profil_user",
+        description="Menyimpan fakta personalisasi spesifik milik pengguna yang sedang berbicara (hobi, jurusan, kesukaan, kebiasaan, nama panggilan) agar terpisah dari orang lain.",
+        parameters={
+            "type": "OBJECT",
+            "properties": {
+                "kategori": {"type": "STRING", "description": "Kategori profil: Hobi, Akademik, Preferensi, Kebiasaan, atau Umum"},
+                "fakta": {"type": "STRING", "description": "Fakta personal tentang user yang sedang berbicara"},
+            },
+            "required": ["kategori", "fakta"],
         },
     ),
     types.FunctionDeclaration(
@@ -386,7 +427,7 @@ ALL_OPENAI_TOOLS = [
         "type": "function",
         "function": {
             "name": "simpan_memori",
-            "description": "Menyimpan fakta penting jangka panjang, target, link spreadsheet, atau preferensi pengguna.",
+            "description": "Menyimpan fakta penting jangka panjang owner.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -406,6 +447,21 @@ ALL_OPENAI_TOOLS = [
                 "type": "object",
                 "properties": {"memori_id": {"type": "integer"}},
                 "required": ["memori_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "simpan_profil_user",
+            "description": "Menyimpan fakta personal spesifik milik pengguna yang sedang berbicara.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kategori": {"type": "string"},
+                    "fakta": {"type": "string"},
+                },
+                "required": ["kategori", "fakta"],
             },
         },
     },
@@ -576,12 +632,19 @@ def _kirim_file_ke_telegram(arsip_id: int, chat_id: int) -> dict:
         return {"status": "berhasil", "nama_file": arsip["nama_file"]}
     return {"status": "gagal", "pesan": f"Telegram menolak pengiriman ulang: {res.text}"}
 
-def eksekusi_tool(nama_fungsi: str, argumen: dict, chat_id: int = 0, mode: str = "private") -> dict:
-    # Pengamanan lapis kedua: blokir eksekusi tool pribadi jika dipanggil dari mode publik (Discord)
+def eksekusi_tool(
+    nama_fungsi: str,
+    argumen: dict,
+    chat_id: int = 0,
+    mode: str = "private",
+    platform: str = "telegram",
+    user_id: str = "",
+    username: str = "User",
+) -> dict:
     if mode == "public" and nama_fungsi not in PUBLIC_TOOL_NAMES:
         return {"status": "ditolak", "pesan": "Akses ditolak: fitur ini khusus pemilik bot."}
 
-    print(f"[Agent Action ({mode})] Menjalankan {nama_fungsi} -> {argumen}")
+    print(f"[Agent Action ({mode} | {username})] Menjalankan {nama_fungsi} -> {argumen}")
     if nama_fungsi == "tambah_transaksi":
         hasil = tambah_transaksi(**argumen)
         auto_catat_transaksi_sheet(**argumen)
@@ -598,6 +661,14 @@ def eksekusi_tool(nama_fungsi: str, argumen: dict, chat_id: int = 0, mode: str =
         return simpan_memori(**argumen)
     elif nama_fungsi == "hapus_memori":
         return hapus_memori(**argumen)
+    elif nama_fungsi == "simpan_profil_user":
+        return simpan_profil_user(
+            platform=platform,
+            user_id=user_id,
+            username=username,
+            kategori=argumen.get("kategori", "Umum"),
+            fakta=argumen.get("fakta", ""),
+        )
     elif nama_fungsi == "baca_spreadsheet":
         return baca_spreadsheet(**argumen)
     elif nama_fungsi == "tambah_baris_spreadsheet":
@@ -618,10 +689,50 @@ def eksekusi_tool(nama_fungsi: str, argumen: dict, chat_id: int = 0, mode: str =
         return cari_pengetahuan(**argumen)
     return {"error": f"Fungsi '{nama_fungsi}' tidak dikenal"}
 
-def coba_gemini(pesan_user: str, system_prompt: str, chat_id: int = 0, mode: str = "private") -> str:
+def _bangun_gemini_contents(riwayat: list, pesan_baru_berlabel: str) -> list:
+    """Menggabungkan riwayat obrolan channel + pesan baru secara aman tanpa bentrok urutan role Gemini."""
+    giliran = []
+    for item in riwayat:
+        role = "model" if item["role"] == "assistant" else "user"
+        teks = item["pesan"] if role == "model" else f"[{item.get('username', 'User')}]: {item['pesan']}"
+        if giliran and giliran[-1]["role"] == role:
+            giliran[-1]["text"] += f"\n{teks}"
+        else:
+            giliran.append({"role": role, "text": teks})
+
+    if giliran and giliran[-1]["role"] == "user":
+        giliran[-1]["text"] += f"\n{pesan_baru_berlabel}"
+    else:
+        giliran.append({"role": "user", "text": pesan_baru_berlabel})
+
+    return [
+        types.Content(role=g["role"], parts=[types.Part.from_text(text=g["text"])])
+        for g in giliran
+    ]
+
+def _bangun_openai_messages(system_prompt: str, riwayat: list, pesan_baru_berlabel: str) -> list:
+    """Menyusun array messages untuk Groq / OpenRouter beserta riwayat percakapan channel."""
+    messages = [{"role": "system", "content": system_prompt}]
+    for item in riwayat:
+        role = "assistant" if item["role"] == "assistant" else "user"
+        teks = item["pesan"] if role == "assistant" else f"[{item.get('username', 'User')}]: {item['pesan']}"
+        messages.append({"role": role, "content": teks})
+    messages.append({"role": "user", "content": pesan_baru_berlabel})
+    return messages
+
+def coba_gemini(
+    pesan_baru_berlabel: str,
+    riwayat: list,
+    system_prompt: str,
+    chat_id: int = 0,
+    mode: str = "private",
+    platform: str = "telegram",
+    user_id: str = "",
+    username: str = "User",
+) -> str:
     t0 = time.time()
-    print(f"[Router] Menghubungi Gemini ({mode})...")
-    contents = [types.Content(role="user", parts=[types.Part.from_text(text=pesan_user)])]
+    print(f"[Router] Menghubungi Gemini ({mode} | {username})...")
+    contents = _bangun_gemini_contents(riwayat, pesan_baru_berlabel)
     config = types.GenerateContentConfig(
         system_instruction=system_prompt,
         tools=[_get_gemini_tools(mode)],
@@ -642,7 +753,15 @@ def coba_gemini(pesan_user: str, system_prompt: str, chat_id: int = 0, mode: str
             response_parts = []
             for fc in response.function_calls:
                 argumen = dict(fc.args) if fc.args else {}
-                hasil = eksekusi_tool(fc.name, argumen, chat_id=chat_id, mode=mode)
+                hasil = eksekusi_tool(
+                    fc.name,
+                    argumen,
+                    chat_id=chat_id,
+                    mode=mode,
+                    platform=platform,
+                    user_id=user_id,
+                    username=username,
+                )
                 response_parts.append(
                     types.Part.from_function_response(name=fc.name, response=hasil)
                 )
@@ -664,90 +783,160 @@ def coba_gemini(pesan_user: str, system_prompt: str, chat_id: int = 0, mode: str
 
     return "Permintaan selesai diproses."
 
-def jalankan_agent(pesan_user: str, chat_id: int = 0, mode: str = "private") -> str:
-    system_prompt = bangun_system_prompt(mode=mode)
+def jalankan_agent(
+    pesan_user: str,
+    chat_id: int = 0,
+    mode: str = "private",
+    channel_key: str = "",
+    platform: str = "telegram",
+    user_id: str = "",
+    username: str = "User",
+) -> str:
+    if not channel_key and chat_id:
+        channel_key = f"tg_{chat_id}"
+    if not user_id and chat_id:
+        user_id = str(chat_id)
+
+    try:
+        riwayat = ambil_riwayat_chat(channel_key, limit=12) if channel_key else []
+    except Exception:
+        riwayat = []
+
+    system_prompt = bangun_system_prompt(
+        mode=mode,
+        platform=platform,
+        user_id=user_id,
+        username=username,
+    )
+    pesan_baru_berlabel = f"[{username}]: {pesan_user}"
+
+    jawaban_final = None
 
     # 1. Coba Gemini dulu
     try:
-        return coba_gemini(pesan_user, system_prompt, chat_id=chat_id, mode=mode)
+        jawaban_final = coba_gemini(
+            pesan_baru_berlabel,
+            riwayat,
+            system_prompt,
+            chat_id=chat_id,
+            mode=mode,
+            platform=platform,
+            user_id=user_id,
+            username=username,
+        )
     except Exception as e:
         print(f"[Router] Gemini gagal ({e}). Lanjut fallback...")
 
-    # 2. Lanjut ke Groq lalu OpenRouter
-    openai_tools = _get_openai_tools(mode)
-    for provider in FALLBACK_PROVIDERS:
-        t0 = time.time()
+    # 2. Lanjut ke Groq lalu OpenRouter jika Gemini gagal
+    if jawaban_final is None:
+        openai_tools = _get_openai_tools(mode)
+        for provider in FALLBACK_PROVIDERS:
+            t0 = time.time()
+            try:
+                print(f"[Router] Menghubungi {provider['nama']} ({mode} | {username})...")
+                messages = _bangun_openai_messages(system_prompt, riwayat, pesan_baru_berlabel)
+
+                sudah_panggil_tool = False
+                for step in range(5):
+                    res = provider["client"].chat.completions.create(
+                        model=provider["model"],
+                        messages=messages,
+                        tools=openai_tools,
+                        tool_choice="auto",
+                    )
+                    msg = res.choices[0].message
+
+                    if msg.tool_calls:
+                        sudah_panggil_tool = True
+                        messages.append({
+                            "role": "assistant",
+                            "content": msg.content or "",
+                            "tool_calls": [
+                                {
+                                    "id": tc.id,
+                                    "type": "function",
+                                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                                }
+                                for tc in msg.tool_calls
+                            ],
+                        })
+                        for tc in msg.tool_calls:
+                            hasil = eksekusi_tool(
+                                tc.function.name,
+                                json.loads(tc.function.arguments),
+                                chat_id=chat_id,
+                                mode=mode,
+                                platform=platform,
+                                user_id=user_id,
+                                username=username,
+                            )
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc.id,
+                                "content": json.dumps(hasil),
+                            })
+                    else:
+                        teks = msg.content or ""
+                        if not sudah_panggil_tool and step == 0 and _terjebak_basa_basi(teks):
+                            messages.append({"role": "assistant", "content": teks})
+                            messages.append({
+                                "role": "user",
+                                "content": "Jangan cuma bilang sebentar. Langsung panggil tool-nya sekarang dan kasih hasilnya!",
+                            })
+                            continue
+
+                        print(f"[Router] {provider['nama']} sukses dalam {round(time.time() - t0, 2)}s")
+                        jawaban_final = bersihkan_teks(teks) or "Berhasil diproses."
+                        break
+
+                if jawaban_final is not None:
+                    break
+            except Exception as e:
+                print(f"[Router] {provider['nama']} gagal ({e}). Lanjut fallback...")
+
+    if jawaban_final is None:
+        return "Maaf bro, semua layanan AI lagi limit kuota. Coba lagi bentar ya."
+
+    # Simpan turn percakapan ini ke Neon agar chat berikutnya tetap nyambung
+    if channel_key:
         try:
-            print(f"[Router] Menghubungi {provider['nama']} ({mode})...")
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": pesan_user},
-            ]
-
-            sudah_panggil_tool = False
-            for step in range(5):
-                res = provider["client"].chat.completions.create(
-                    model=provider["model"],
-                    messages=messages,
-                    tools=openai_tools,
-                    tool_choice="auto",
-                )
-                msg = res.choices[0].message
-
-                if msg.tool_calls:
-                    sudah_panggil_tool = True
-                    messages.append({
-                        "role": "assistant",
-                        "content": msg.content or "",
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                            }
-                            for tc in msg.tool_calls
-                        ],
-                    })
-                    for tc in msg.tool_calls:
-                        hasil = eksekusi_tool(
-                            tc.function.name,
-                            json.loads(tc.function.arguments),
-                            chat_id=chat_id,
-                            mode=mode,
-                        )
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": json.dumps(hasil),
-                        })
-                else:
-                    teks = msg.content or ""
-                    if not sudah_panggil_tool and step == 0 and _terjebak_basa_basi(teks):
-                        messages.append({"role": "assistant", "content": teks})
-                        messages.append({
-                            "role": "user",
-                            "content": "Jangan cuma bilang sebentar. Langsung panggil tool-nya sekarang dan kasih hasilnya!",
-                        })
-                        continue
-
-                    print(f"[Router] {provider['nama']} sukses dalam {round(time.time() - t0, 2)}s")
-                    return bersihkan_teks(teks) or "Berhasil diproses."
-
-            return "Permintaan selesai diproses."
+            simpan_riwayat_chat(channel_key, "user", pesan_user, user_id=user_id, username=username)
+            simpan_riwayat_chat(channel_key, "assistant", jawaban_final, user_id="bot", username="Alter Shark")
         except Exception as e:
-            print(f"[Router] {provider['nama']} gagal ({e}). Lanjut fallback...")
+            print(f"[Chat History Save Warning] {e}")
 
-    return "Maaf bro, semua layanan AI lagi limit kuota. Coba lagi bentar ya."
+    return jawaban_final
 
-def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = "image/jpeg", chat_id: int = 0) -> str:
+def jalankan_agent_gambar(
+    pesan_user: str,
+    image_bytes: bytes,
+    mime_type: str = "image/jpeg",
+    chat_id: int = 0,
+    channel_key: str = "",
+    platform: str = "telegram",
+    user_id: str = "",
+    username: str = "User",
+) -> str:
     """Memproses foto struk atau gambar memakai Gemini Vision (fallback NVIDIA Nemotron VL)."""
-    system_prompt = bangun_system_prompt(mode="private")
+    if not channel_key and chat_id:
+        channel_key = f"tg_{chat_id}"
+    if not user_id and chat_id:
+        user_id = str(chat_id)
+
+    system_prompt = bangun_system_prompt(
+        mode="private",
+        platform=platform,
+        user_id=user_id,
+        username=username,
+    )
     instruksi = (
-        f"{pesan_user}\n\n"
+        f"[{username} mengirim gambar]: {pesan_user}\n\n"
         "Instruksi tambahan untuk gambar: Periksa gambar ini dengan teliti. "
         "Jika gambar ini adalah struk belanja, nota, atau bukti transfer/pembayaran, ekstrak item dan nominalnya lalu panggil tool tambah_transaksi. "
         "Jika bukan struk, jelaskan isi gambar ini secara ringkas dan jelas tanpa memakai format **teks**."
     )
+
+    jawaban_final = None
 
     # 1. Coba Gemini Vision dulu
     try:
@@ -778,62 +967,90 @@ def jalankan_agent_gambar(pesan_user: str, image_bytes: bytes, mime_type: str = 
                 response_parts = []
                 for fc in response.function_calls:
                     argumen = dict(fc.args) if fc.args else {}
-                    hasil = eksekusi_tool(fc.name, argumen, chat_id=chat_id, mode="private")
+                    hasil = eksekusi_tool(
+                        fc.name,
+                        argumen,
+                        chat_id=chat_id,
+                        mode="private",
+                        platform=platform,
+                        user_id=user_id,
+                        username=username,
+                    )
                     response_parts.append(
                         types.Part.from_function_response(name=fc.name, response=hasil)
                     )
                 contents.append(types.Content(role="user", parts=response_parts))
             else:
-                return bersihkan_teks(response.text) or "Gambar berhasil diproses."
+                jawaban_final = bersihkan_teks(response.text) or "Gambar berhasil diproses."
+                break
     except Exception as e:
         print(f"[Router Vision] Gemini gagal ({e}). Lanjut fallback OpenRouter VL...")
 
     # 2. Fallback ke OpenRouter NVIDIA Nemotron VL
-    try:
-        b64 = base64.b64encode(image_bytes).decode("utf-8")
-        or_provider = FALLBACK_PROVIDERS[1]
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": instruksi},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
-                ],
-            },
-        ]
-        res = or_provider["client"].chat.completions.create(
-            model=or_provider["model"],
-            messages=messages,
-            tools=_get_openai_tools("private"),
-            tool_choice="auto",
-        )
-        msg = res.choices[0].message
-        if msg.tool_calls:
-            messages.append({
-                "role": "assistant",
-                "content": msg.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                    }
-                    for tc in msg.tool_calls
-                ],
-            })
-            for tc in msg.tool_calls:
-                hasil = eksekusi_tool(tc.function.name, json.loads(tc.function.arguments), chat_id=chat_id, mode="private")
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(hasil),
-                })
-            final_res = or_provider["client"].chat.completions.create(
+    if jawaban_final is None:
+        try:
+            b64 = base64.b64encode(image_bytes).decode("utf-8")
+            or_provider = FALLBACK_PROVIDERS[1]
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": instruksi},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                    ],
+                },
+            ]
+            res = or_provider["client"].chat.completions.create(
                 model=or_provider["model"],
                 messages=messages,
+                tools=_get_openai_tools("private"),
+                tool_choice="auto",
             )
-            return bersihkan_teks(final_res.choices[0].message.content)
-        return bersihkan_teks(msg.content) or "Gambar berhasil diproses."
-    except Exception as e:
-        return f"File udah aman di Vault, tapi analisis gambar lagi gagal sementara: {e}"
+            msg = res.choices[0].message
+            if msg.tool_calls:
+                messages.append({
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                        }
+                        for tc in msg.tool_calls
+                    ],
+                })
+                for tc in msg.tool_calls:
+                    hasil = eksekusi_tool(
+                        tc.function.name,
+                        json.loads(tc.function.arguments),
+                        chat_id=chat_id,
+                        mode="private",
+                        platform=platform,
+                        user_id=user_id,
+                        username=username,
+                    )
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(hasil),
+                    })
+                final_res = or_provider["client"].chat.completions.create(
+                    model=or_provider["model"],
+                    messages=messages,
+                )
+                jawaban_final = bersihkan_teks(final_res.choices[0].message.content)
+            else:
+                jawaban_final = bersihkan_teks(msg.content) or "Gambar berhasil diproses."
+        except Exception as e:
+            return f"File udah aman di Vault, tapi analisis gambar lagi gagal sementara: {e}"
+
+    if channel_key and jawaban_final:
+        try:
+            simpan_riwayat_chat(channel_key, "user", f"[Mengirim foto] {pesan_user}", user_id=user_id, username=username)
+            simpan_riwayat_chat(channel_key, "assistant", jawaban_final, user_id="bot", username="Alter Shark")
+        except Exception:
+            pass
+
+    return jawaban_final

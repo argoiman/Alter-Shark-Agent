@@ -33,7 +33,7 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 TELEGRAM_FILE_API = f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}"
 IS_VERCEL = os.getenv("VERCEL") == "1"
-MAX_BOT_DOWNLOAD_BYTES = 20 * 1024 * 1024  # Batas resmi Telegram Bot API: 20 MB
+MAX_BOT_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 _db_ready = False
 
@@ -129,6 +129,10 @@ def proses_update_telegram(update: dict):
     chat_id = message["chat"]["id"]
     message_id = message["message_id"]
     caption = (message.get("caption") or "").strip()
+    from_user = message.get("from") or {}
+    tg_user_id = str(from_user.get("id") or chat_id)
+    tg_username = from_user.get("first_name") or from_user.get("username") or "Argo"
+    channel_key = f"tg_{chat_id}"
 
     # 2. Helper deteksi ID jika user mem-forward pesan dari Private Channel ke bot
     forward_origin = message.get("forward_origin") or {}
@@ -176,7 +180,16 @@ def proses_update_telegram(update: dict):
         try:
             img_bytes = _unduh_file_telegram(file_id)
             prompt_foto = caption or "Tolong periksa foto ini."
-            balasan_ai = jalankan_agent_gambar(prompt_foto, img_bytes, mime_type="image/jpeg", chat_id=chat_id)
+            balasan_ai = jalankan_agent_gambar(
+                prompt_foto,
+                img_bytes,
+                mime_type="image/jpeg",
+                chat_id=chat_id,
+                channel_key=channel_key,
+                platform="telegram",
+                user_id=tg_user_id,
+                username=tg_username,
+            )
         except Exception as e:
             balasan_ai = f"Foto berhasil disimpan ke arsip, tetapi gagal diunduh untuk analisis: {e}"
 
@@ -227,6 +240,10 @@ def proses_update_telegram(update: dict):
                         file_bytes,
                         mime_type=mime_type,
                         chat_id=chat_id,
+                        channel_key=channel_key,
+                        platform="telegram",
+                        user_id=tg_user_id,
+                        username=tg_username,
                     )
                 else:
                     teks_dokumen = _ekstrak_teks_dokumen(nama_file, mime_type, file_bytes)
@@ -237,7 +254,15 @@ def proses_update_telegram(update: dict):
                             f"Permintaan pengguna: {perintah}\n\n"
                             f"ISI DOKUMEN:\n{teks_dokumen}"
                         )
-                        balasan_ai = jalankan_agent(prompt_doc, chat_id=chat_id, mode="private")
+                        balasan_ai = jalankan_agent(
+                            prompt_doc,
+                            chat_id=chat_id,
+                            mode="private",
+                            channel_key=channel_key,
+                            platform="telegram",
+                            user_id=tg_user_id,
+                            username=tg_username,
+                        )
                     else:
                         balasan_ai = (
                             f"File '{nama_file}' ({ukuran_kb} KB) berhasil diarsipkan. "
@@ -299,7 +324,15 @@ def proses_update_telegram(update: dict):
     # 6. Handler PESAN TEKS BIASA
     if "text" in message:
         user_text = message["text"]
-        balasan = jalankan_agent(user_text, chat_id=chat_id, mode="private")
+        balasan = jalankan_agent(
+            user_text,
+            chat_id=chat_id,
+            mode="private",
+            channel_key=channel_key,
+            platform="telegram",
+            user_id=tg_user_id,
+            username=tg_username,
+        )
         httpx.post(
             f"{TELEGRAM_API}/sendMessage",
             json={"chat_id": chat_id, "text": balasan},
@@ -442,7 +475,7 @@ def telegram_webhook(update: dict):
 
 @app.get("/setup-discord-commands")
 def setup_discord_commands():
-    """Buka URL ini sekali di browser untuk mendaftarkan Slash Commands (/tanya, /cuaca, /search, /materi) ke Discord."""
+    """Buka URL ini sekali di browser untuk mendaftarkan Slash Commands (/tanya, /cuaca, /search, /materi, /profil, /reset_chat)."""
     init_db()
     return daftarkan_slash_commands()
 
@@ -463,7 +496,7 @@ async def discord_webhook(request: Request, background_tasks: BackgroundTasks):
     if interaction_type == 1:
         return JSONResponse(content={"type": 1})
 
-    # Type 2: APPLICATION_COMMAND (/tanya, /cuaca, /search, /materi)
+    # Type 2: APPLICATION_COMMAND
     if interaction_type == 2:
         ensure_db()
         background_tasks.add_task(proses_interaction_background, payload)

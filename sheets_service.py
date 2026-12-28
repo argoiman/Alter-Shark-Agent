@@ -5,13 +5,14 @@ import json
 import base64
 from datetime import datetime, timezone, timedelta
 import httpx
+import gspread
+from google.oauth2.service_account import Credentials
+from dotenv import load_dotenv
+
 try:
     import openpyxl
 except ImportError:
     openpyxl = None
-import gspread
-from google.oauth2.service_account import Credentials
-from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -54,6 +55,15 @@ def _baca_xlsx_publik(target_id: str, nama_sheet: str = "Sheet1", limit: int = 2
     if openpyxl is None:
         return {"status": "gagal", "pesan": "Library openpyxl belum terpasang di server."}
 
+    export_url = f"https://docs.google.com/spreadsheets/d/{target_id}/export?format=xlsx"
+    try:
+        res = httpx.get(export_url, follow_redirects=True, timeout=15.0)
+        if res.status_code != 200 or b"<!DOCTYPE html>" in res.content[:200]:
+            return {
+                "status": "gagal",
+                "pesan": "File .xlsx tidak bisa diunduh. Pastikan akses link Drive diset 'Anyone with the link' (Siapa saja yang memiliki link).",
+            }
+
         wb = openpyxl.load_workbook(io.BytesIO(res.content), data_only=True)
         daftar_tab = wb.sheetnames
         target_tab = nama_sheet if nama_sheet in daftar_tab else daftar_tab[0]
@@ -85,8 +95,12 @@ def baca_spreadsheet(nama_sheet: str = "Sheet1", limit: int = 25, spreadsheet_ur
     ss, err = _get_spreadsheet(spreadsheet_url)
 
     if err:
-        # Jika error karena file adalah .xlsx di Drive atau link publik belum di-share ke Service Account
-        if target_id and ("not supported for this document" in err.lower() or "403" in err or "404" in err or "permission" in err.lower()):
+        if target_id and (
+            "not supported for this document" in err.lower()
+            or "403" in err
+            or "404" in err
+            or "permission" in err.lower()
+        ):
             return _baca_xlsx_publik(target_id, nama_sheet=nama_sheet, limit=limit)
         return {"status": "gagal", "pesan": f"Gagal membuka spreadsheet: {err}"}
 
