@@ -6,21 +6,34 @@ from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 import httpx
 from pypdf import PdfReader
-from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from pydantic import BaseModel
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
 from fastapi.responses import Response, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from database import (
     init_db,
+    tambah_transaksi,
     ambil_semua_transaksi,
+    hapus_transaksi,
+    tambah_tugas,
+    selesaikan_tugas,
+    hapus_tugas,
     ambil_semua_tugas,
+    simpan_memori,
+    hapus_memori,
     ambil_semua_memori,
     simpan_arsip_file,
+    hapus_arsip_file,
     ambil_semua_arsip,
     ambil_arsip_by_id,
+    simpan_pengetahuan,
+    hapus_pengetahuan,
     ambil_semua_pengetahuan,
+    ambil_detail_pengetahuan,
+    hapus_riwayat_chat,
 )
-from sheets_service import auto_catat_arsip_sheet
+from sheets_service import auto_catat_arsip_sheet, auto_catat_transaksi_sheet
 from llm import jalankan_agent, jalankan_agent_gambar
 from discord_service import (
     verifikasi_signature_discord,
@@ -42,6 +55,42 @@ def ensure_db():
     if not _db_ready:
         init_db()
         _db_ready = True
+
+def verifikasi_dashboard_pin(request: Request):
+    """Keamanan opsional untuk Web Command Center (aktif jika DASHBOARD_PIN diisi di Vercel)."""
+    pin_server = os.getenv("DASHBOARD_PIN", "").strip()
+    if not pin_server:
+        return True
+    pin_client = (
+        request.headers.get("X-Dashboard-Pin", "").strip()
+        or request.query_params.get("pin", "").strip()
+    )
+    if pin_client != pin_server:
+        raise HTTPException(status_code=401, detail="PIN Dashboard salah atau diperlukan.")
+    return True
+
+class TransaksiPayload(BaseModel):
+    keterangan: str
+    nominal: int
+    kategori: str = "Lainnya"
+
+class TugasPayload(BaseModel):
+    judul: str
+    deadline: str = "Belum ditentukan"
+    deskripsi: str = ""
+
+class MemoriPayload(BaseModel):
+    kategori: str = "Pribadi"
+    isi: str
+
+class PengetahuanPayload(BaseModel):
+    topik: str
+    sumber: str = "Web Command Center"
+    isi: str
+
+class ChatPayload(BaseModel):
+    pesan: str
+    channel_key: str = "web_argo"
 
 def _backup_ke_vault(from_chat_id: int, message_id: int) -> int:
     """Menyalin pesan/file ke Private Channel Vault dan mengembalikan message_id di Vault."""
@@ -392,34 +441,153 @@ def home():
         "status": "online",
         "agent": "Alter Shark AI",
         "mode": "webhook" if IS_VERCEL else "polling",
+        "pin_protected": bool(os.getenv("DASHBOARD_PIN", "").strip()),
     }
 
-@app.get("/api/transaksi")
+# ================= API WEB COMMAND CENTER (FASE 4) =================
+
+@app.post("/api/auth/verify", dependencies=[Depends(verifikasi_dashboard_pin)])
+def auth_verify():
+    return {"status": "ok", "pesan": "Akses Web Command Center terverifikasi."}
+
+@app.get("/api/overview", dependencies=[Depends(verifikasi_dashboard_pin)])
+def get_overview():
+    ensure_db()
+    transaksi = ambil_semua_transaksi()
+    tugas = ambil_semua_tugas()
+    memori = ambil_semua_memori()
+    arsip = ambil_semua_arsip()
+    pengetahuan = ambil_semua_pengetahuan()
+
+    total_pengeluaran = sum(int(t.get("nominal", 0)) for t in transaksi)
+    per_kategori = {}
+    for t in transaksi:
+        kat = t.get("kategori") or "Lainnya"
+        per_kategori[kat] = per_kategori.get(kat, 0) + int(t.get("nominal", 0))
+
+    tugas_pending = [t for t in tugas if t.get("status") == "pending"]
+    tugas_selesai = [t for t in tugas if t.get("status") == "selesai"]
+
+    return {
+        "total_pengeluaran": total_pengeluaran,
+        "jumlah_transaksi": len(transaksi),
+        "pengeluaran_per_kategori": per_kategori,
+        "tugas_pending_count": len(tugas_pending),
+        "tugas_selesai_count": len(tugas_selesai),
+        "tugas_terdekat": tugas_pending[:5],
+        "jumlah_memori": len(memori),
+        "jumlah_arsip": len(arsip),
+        "jumlah_pengetahuan": len(pengetahuan),
+    }
+
+@app.get("/api/transaksi", dependencies=[Depends(verifikasi_dashboard_pin)])
 def get_transaksi():
     ensure_db()
     return {"data": ambil_semua_transaksi()}
 
-@app.get("/api/tugas")
+@app.post("/api/transaksi", dependencies=[Depends(verifikasi_dashboard_pin)])
+def post_transaksi(payload: TransaksiPayload):
+    ensure_db()
+    hasil = tambah_transaksi(payload.keterangan, payload.nominal, payload.kategori)
+    auto_catat_transaksi_sheet(payload.keterangan, payload.nominal, payload.kategori)
+    return hasil
+
+@app.delete("/api/transaksi/{transaksi_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def delete_transaksi(transaksi_id: int):
+    ensure_db()
+    return hapus_transaksi(transaksi_id)
+
+@app.get("/api/tugas", dependencies=[Depends(verifikasi_dashboard_pin)])
 def get_tugas():
     ensure_db()
     return {"data": ambil_semua_tugas()}
 
-@app.get("/api/memori")
+@app.post("/api/tugas", dependencies=[Depends(verifikasi_dashboard_pin)])
+def post_tugas(payload: TugasPayload):
+    ensure_db()
+    return tambah_tugas(payload.judul, payload.deadline, payload.deskripsi)
+
+@app.patch("/api/tugas/{tugas_id}/selesai", dependencies=[Depends(verifikasi_dashboard_pin)])
+def patch_tugas_selesai(tugas_id: int):
+    ensure_db()
+    return selesaikan_tugas(tugas_id)
+
+@app.delete("/api/tugas/{tugas_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def delete_tugas(tugas_id: int):
+    ensure_db()
+    return hapus_tugas(tugas_id)
+
+@app.get("/api/memori", dependencies=[Depends(verifikasi_dashboard_pin)])
 def get_memori():
     ensure_db()
     return {"data": ambil_semua_memori()}
 
-@app.get("/api/arsip")
+@app.post("/api/memori", dependencies=[Depends(verifikasi_dashboard_pin)])
+def post_memori(payload: MemoriPayload):
+    ensure_db()
+    return simpan_memori(payload.kategori, payload.isi)
+
+@app.delete("/api/memori/{memori_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def delete_memori(memori_id: int):
+    ensure_db()
+    return hapus_memori(memori_id)
+
+@app.get("/api/arsip", dependencies=[Depends(verifikasi_dashboard_pin)])
 def get_arsip():
     ensure_db()
     return {"data": ambil_semua_arsip()}
 
-@app.get("/api/pengetahuan")
+@app.delete("/api/arsip/{arsip_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def delete_arsip(arsip_id: int):
+    ensure_db()
+    return hapus_arsip_file(arsip_id)
+
+@app.get("/api/pengetahuan", dependencies=[Depends(verifikasi_dashboard_pin)])
 def get_pengetahuan():
     ensure_db()
     return {"data": ambil_semua_pengetahuan()}
 
-@app.get("/api/file/{arsip_id}")
+@app.get("/api/pengetahuan/{pengetahuan_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def get_detail_pengetahuan(pengetahuan_id: int):
+    ensure_db()
+    item = ambil_detail_pengetahuan(pengetahuan_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Materi tidak ditemukan.")
+    return {"data": item}
+
+@app.post("/api/pengetahuan", dependencies=[Depends(verifikasi_dashboard_pin)])
+def post_pengetahuan(payload: PengetahuanPayload):
+    ensure_db()
+    return simpan_pengetahuan(payload.topik, payload.isi, payload.sumber)
+
+@app.delete("/api/pengetahuan/{pengetahuan_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
+def delete_pengetahuan(pengetahuan_id: int):
+    ensure_db()
+    return hapus_pengetahuan(pengetahuan_id)
+
+@app.post("/api/chat", dependencies=[Depends(verifikasi_dashboard_pin)])
+async def web_chat(payload: ChatPayload):
+    ensure_db()
+    if not payload.pesan.strip():
+        raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong.")
+    balasan = await asyncio.to_thread(
+        jalankan_agent,
+        payload.pesan.strip(),
+        0,
+        "private",
+        payload.channel_key or "web_argo",
+        "web",
+        "owner_argo",
+        "Argo",
+    )
+    return {"balasan": balasan}
+
+@app.post("/api/chat/reset", dependencies=[Depends(verifikasi_dashboard_pin)])
+def reset_web_chat(payload: ChatPayload):
+    ensure_db()
+    return hapus_riwayat_chat(payload.channel_key or "web_argo")
+
+@app.get("/api/file/{arsip_id}", dependencies=[Depends(verifikasi_dashboard_pin)])
 def proxy_file_telegram(arsip_id: int):
     """Perantara aman untuk mengunduh/menampilkan file arsip tanpa membocorkan token bot."""
     ensure_db()
@@ -442,6 +610,8 @@ def proxy_file_telegram(arsip_id: int):
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gagal mengambil file dari Telegram: {e}")
+
+# ================= ENDPOINT WEBHOOK TELEGRAM =================
 
 @app.get("/setup-webhook")
 def setup_webhook(request: Request):

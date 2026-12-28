@@ -142,9 +142,19 @@ def ambil_semua_transaksi() -> list:
                 SELECT id, keterangan, nominal, kategori, TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI') AS waktu
                 FROM transaksi
                 ORDER BY id DESC
-                LIMIT 50;
+                LIMIT 100;
             """)
             return [dict(r) for r in cur.fetchall()]
+
+def hapus_transaksi(transaksi_id: int) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM transaksi WHERE id = %s RETURNING id;", (transaksi_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        return {"status": "gagal", "pesan": f"Transaksi ID {transaksi_id} tidak ditemukan."}
+    return {"status": "terhapus", "id": transaksi_id}
 
 # ================= MODUL TUGAS & JADWAL (FASE 2) =================
 
@@ -169,7 +179,7 @@ def daftar_tugas(status: str = "pending") -> dict:
                     SELECT id, judul, deskripsi, deadline, status, TO_CHAR(created_at, 'DD Mon HH24:MI') AS dibuat
                     FROM tugas
                     ORDER BY id DESC
-                    LIMIT 30;
+                    LIMIT 50;
                 """)
             else:
                 cur.execute("""
@@ -177,7 +187,7 @@ def daftar_tugas(status: str = "pending") -> dict:
                     FROM tugas
                     WHERE status = %s
                     ORDER BY id ASC
-                    LIMIT 30;
+                    LIMIT 50;
                 """, (status,))
             rows = [dict(r) for r in cur.fetchall()]
     return {"filter_status": status, "jumlah": len(rows), "daftar_tugas": rows}
@@ -197,6 +207,16 @@ def selesaikan_tugas(tugas_id: int) -> dict:
     if not row:
         return {"status": "gagal", "pesan": f"Tugas dengan ID {tugas_id} tidak ditemukan."}
     return {"status": "berhasil", "tugas": dict(row)}
+
+def hapus_tugas(tugas_id: int) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM tugas WHERE id = %s RETURNING id;", (tugas_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        return {"status": "gagal", "pesan": f"Tugas ID {tugas_id} tidak ditemukan."}
+    return {"status": "terhapus", "id": tugas_id}
 
 def ambil_semua_tugas() -> list:
     return daftar_tugas("semua")["daftar_tugas"]
@@ -223,7 +243,7 @@ def ambil_semua_memori() -> list:
                 SELECT id, kategori, isi, TO_CHAR(created_at, 'YYYY-MM-DD') AS tanggal
                 FROM memori
                 ORDER BY id ASC
-                LIMIT 50;
+                LIMIT 100;
             """)
             return [dict(r) for r in cur.fetchall()]
 
@@ -274,7 +294,7 @@ def cari_arsip_file(kata_kunci: str = "") -> dict:
                     FROM arsip_file
                     WHERE nama_file ILIKE %s OR keterangan ILIKE %s
                     ORDER BY id DESC
-                    LIMIT 20;
+                    LIMIT 50;
                     """,
                     (pola, pola),
                 )
@@ -285,7 +305,7 @@ def cari_arsip_file(kata_kunci: str = "") -> dict:
                            TO_CHAR(created_at, 'DD Mon YYYY HH24:MI') AS waktu
                     FROM arsip_file
                     ORDER BY id DESC
-                    LIMIT 20;
+                    LIMIT 50;
                     """
                 )
             rows = [dict(r) for r in cur.fetchall()]
@@ -304,6 +324,16 @@ def ambil_arsip_by_id(arsip_id: int) -> dict | None:
             )
             row = cur.fetchone()
     return dict(row) if row else None
+
+def hapus_arsip_file(arsip_id: int) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM arsip_file WHERE id = %s RETURNING id;", (arsip_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        return {"status": "gagal", "pesan": f"Arsip ID {arsip_id} tidak ditemukan."}
+    return {"status": "terhapus", "id": arsip_id}
 
 def ambil_semua_arsip() -> list:
     return cari_arsip_file("")["daftar_file"]
@@ -334,7 +364,7 @@ def cari_pengetahuan(kata_kunci: str = "") -> dict:
                     FROM pengetahuan
                     WHERE topik ILIKE %s OR isi ILIKE %s OR sumber ILIKE %s
                     ORDER BY id DESC
-                    LIMIT 5;
+                    LIMIT 10;
                     """,
                     (pola, pola, pola),
                 )
@@ -344,11 +374,35 @@ def cari_pengetahuan(kata_kunci: str = "") -> dict:
                     SELECT id, topik, sumber, LEFT(isi, 500) AS ringkasan, TO_CHAR(created_at, 'DD Mon YYYY') AS tanggal
                     FROM pengetahuan
                     ORDER BY id DESC
-                    LIMIT 10;
+                    LIMIT 30;
                     """
                 )
             rows = [dict(r) for r in cur.fetchall()]
     return {"jumlah": len(rows), "hasil_materi": rows}
+
+def ambil_detail_pengetahuan(pengetahuan_id: int) -> dict | None:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT id, topik, sumber, isi, TO_CHAR(created_at, 'DD Mon YYYY HH24:MI') AS tanggal
+                FROM pengetahuan
+                WHERE id = %s;
+                """,
+                (pengetahuan_id,),
+            )
+            row = cur.fetchone()
+    return dict(row) if row else None
+
+def hapus_pengetahuan(pengetahuan_id: int) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM pengetahuan WHERE id = %s RETURNING id;", (pengetahuan_id,))
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        return {"status": "gagal", "pesan": f"Materi ID {pengetahuan_id} tidak ditemukan."}
+    return {"status": "terhapus", "id": pengetahuan_id}
 
 def ambil_semua_pengetahuan() -> list:
     return cari_pengetahuan("")["hasil_materi"]
@@ -368,7 +422,6 @@ def simpan_riwayat_chat(channel_key: str, role: str, pesan: str, user_id: str = 
                 """,
                 (channel_key, str(user_id), username[:100], role, pesan[:4000]),
             )
-            # Sisakan 30 pesan terakhir per channel agar Neon tetap ringan
             cur.execute(
                 """
                 DELETE FROM riwayat_chat
