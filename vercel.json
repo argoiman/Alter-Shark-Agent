@@ -1,8 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "outputDirectory": "public",
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
+  "framework": "fastapi",
   "crons": [{ "path": "/api/cron/briefing", "schedule": "0 0 * * *" }],
   "daemons": {
     "gateway": {
