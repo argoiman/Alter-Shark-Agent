@@ -67,7 +67,7 @@ def endpoint(handler, auth: str = ""):
                 not_found()
         return handler(ctx)
 
-    async def view(request: Request):
+    async def view(request: Request): 
         ctx = Ctx(request, await request.body())
         try:
             result = await run_in_threadpool(work, ctx)
