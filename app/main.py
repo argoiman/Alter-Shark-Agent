@@ -14,7 +14,7 @@ app.add_middleware(CORSMiddleware,
                    max_age=86400)
 
 
-async def root(request: Request):
+async def root(request: Request): 
     return Json({"status": "ok", "app": "Alter Shark"})
 
 
