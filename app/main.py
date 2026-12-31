@@ -2,6 +2,7 @@
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
+
 from app import config
 from app.controllers import auth, bots, vault, workspace as w
 from app.controllers.base import Json, endpoint
@@ -13,7 +14,7 @@ app.add_middleware(CORSMiddleware,
                    max_age=86400)
 
 
-async def root(request):
+async def root(request: Request):
     return Json({"status": "ok", "app": "Alter Shark"})
 
 
