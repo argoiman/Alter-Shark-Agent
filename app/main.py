@@ -1,7 +1,7 @@
 """Router utama: hanya memetakan URL ke controller."""
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
-
+from starlette.requests import Request 
 
 from app import config
 from app.controllers import auth, bots, vault, workspace as w
