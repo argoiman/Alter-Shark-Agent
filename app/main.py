@@ -1,50 +1,75 @@
-import os
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-from app.models import extra
-from fastapi.middleware.cors import CORSMiddleware
-from app.core.shared import lifespan
-from app.controllers import auth_controller, finance_controller, task_controller, knowledge_controller, memory_controller, vault_controller, system_controller, chat_controller, dashboard_controller, bot_controller
+"""Router utama: hanya memetakan URL ke controller."""
+from fastapi import FastAPI
+from starlette.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Alter Shark API", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(CORSMiddleware, allow_origins=[os.getenv("FRONTEND_ORIGIN") or "*"], allow_methods=["*"], allow_headers=["*"])
-for c in (auth_controller, finance_controller, task_controller, knowledge_controller, memory_controller, vault_controller, system_controller, chat_controller, dashboard_controller, bot_controller):
-    app.include_router(c.router)
+from app import config
+from app.controllers import auth, bots, vault, workspace as w
+from app.controllers.base import Json, endpoint
 
-@app.middleware("http")
-async def pengaman(req: Request, call_next):
-    p = req.url.path
-    tolak = JSONResponse({"detail": "Data atau halaman yang dicari tidak ada"}, 404)
-    if p.startswith("/setup-") and (not os.getenv("CRON_SECRET") or req.query_params.get("key") != os.getenv("CRON_SECRET")):
-        return tolak
-    s = os.getenv("TELEGRAM_WEBHOOK_SECRET")
-    if p == "/webhook/telegram" and s and req.headers.get("x-telegram-bot-api-secret-token") != s:
-        return tolak
-    if req.method == "POST" and p.startswith(("/api/auth/", "/api/chat", "/api/arsip")):
-        ip = req.headers.get("x-forwarded-for", "?").split(",")[0]
-        if extra.terlalu_sering(f"{ip}:{p[:9]}", 40):
-            return JSONResponse({"detail": "Terlalu banyak permintaan, coba sebentar lagi."}, 429)
-    r = await call_next(req)
-    r.headers["X-Content-Type-Options"] = "nosniff"
-    return r
+app = FastAPI(title="Alter Shark", docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(CORSMiddleware,
+                   allow_origins=[o.strip().rstrip("/") for o in config.env("WEB_ORIGIN").split(",") if o.strip()],
+                   allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+                   max_age=86400)
 
-@app.middleware("http")
-async def akun(req: Request, call_next):
-    if req.method == "POST" and req.url.path in ("/api/auth/register", "/api/auth/login"):
-        import json
-        try:
-            d = json.loads(await req.body())
-        except ValueError:
-            d = {}
-        extra.siapkan()
-        email = str(d.get("email", "")).strip()
-        if req.url.path.endswith("register"):
-            nama = str(d.get("display_name", "")).strip()
-            if not email.lower().endswith("@gmail.com") or not nama or extra.q("SELECT 1 FROM users WHERE lower(display_name)=lower(%s)", (nama,)):
-                return JSONResponse({"detail": "Wajib Gmail dan username yang belum dipakai."}, 400)
-        elif email and "@" not in email:
-            r = extra.q("SELECT email FROM users WHERE lower(display_name)=lower(%s)", (email,))
-            if r:
-                d["email"] = r[0]["email"]
-                req._body = json.dumps(d).encode()
-    return await call_next(req)
+
+async def root(request):
+    return Json({"status": "ok", "app": "Alter Shark"})
+
+
+ROUTES = [
+    # (method, path, handler, auth)
+    ("POST", "/api/auth/register", auth.register, ""),
+    ("POST", "/api/auth/login", auth.login, ""),
+    ("POST", "/api/auth/discord", auth.login_discord, ""),
+    ("POST", "/api/auth/bind-discord", auth.bind_discord, "user"),
+    ("POST", "/api/auth/credentials", auth.set_credentials, "user"),
+    ("POST", "/api/auth/timezone", auth.set_timezone, "user"),
+    ("POST", "/api/auth/logout", auth.logout, "user"),
+    ("GET", "/api/me", auth.me, "user"),
+    ("GET", "/api/overview", w.overview, "user"),
+    ("GET", "/api/chat", w.chat_history, "user"),
+    ("POST", "/api/chat", w.chat_send, "user"),
+    ("POST", "/api/chat/reset", w.chat_reset, "user"),
+    ("GET", "/api/finance", w.finance_list, "user"),
+    ("POST", "/api/finance", w.finance_add, "user"),
+    ("DELETE", "/api/finance/{id:int}", w.finance_delete, "user"),
+    ("GET", "/api/tasks", w.task_list, "user"),
+    ("POST", "/api/tasks", w.task_add, "user"),
+    ("POST", "/api/tasks/{id:int}/done", w.task_done, "user"),
+    ("DELETE", "/api/tasks/{id:int}", w.task_delete, "user"),
+    ("GET", "/api/notes", w.note_list, "user"),
+    ("POST", "/api/notes", w.note_add, "user"),
+    ("DELETE", "/api/notes/{id:int}", w.note_delete, "user"),
+    ("GET", "/api/server", w.server_list, "user"),
+    ("DELETE", "/api/server/{ref}", w.server_delete, "user"),
+    ("GET", "/api/sheets", w.sheet_list, "user"),
+    ("POST", "/api/sheets", w.sheet_add, "user"),
+    ("DELETE", "/api/sheets/{id:int}", w.sheet_delete, "user"),
+    ("GET", "/api/vault", vault.listing, "user"),
+    ("POST", "/api/vault", vault.begin, "user"),
+    ("POST", "/api/vault/{id:int}/part/{seq:int}", vault.chunk, "user"),
+    ("POST", "/api/vault/{id:int}/complete", vault.complete, "user"),
+    ("DELETE", "/api/vault/{id:int}", vault.delete, "user"),
+    ("GET", "/api/vault/{id:int}/link", vault.link, "user"),
+    ("GET", "/api/audit/files", vault.audit, "user"),
+    ("GET", "/api/download", vault.download, ""),
+    ("GET", "/api/memory", w.memory_list, "admin"),
+    ("POST", "/api/memory", w.memory_add, "admin"),
+    ("DELETE", "/api/memory/{id:int}", w.memory_delete, "admin"),
+    ("GET", "/api/admin/users", w.admin_users, "admin"),
+    ("POST", "/api/admin/users/{id:int}/toggle", w.admin_toggle, "admin"),
+    ("GET", "/api/admin/logs", w.admin_logs, "admin"),
+    ("POST", "/webhook/telegram", bots.telegram_webhook, ""),
+    ("POST", "/webhook/discord", bots.discord_webhook, ""),
+    ("POST", "/internal/daemon/ready", bots.daemon_ready, ""),
+    ("POST", "/internal/daemon/channels", bots.daemon_channels, ""),
+    ("POST", "/internal/daemon/tick", bots.daemon_tick, ""),
+    ("POST", "/internal/discord/message", bots.daemon_message, ""),
+    ("GET", "/api/setup", bots.setup, ""),
+    ("GET", "/api/cron/briefing", bots.briefing, ""),
+]
+
+app.add_api_route("/", root, methods=["GET"])
+for method, path, handler, level in ROUTES:
+    app.add_api_route(path, endpoint(handler, level), methods=[method])

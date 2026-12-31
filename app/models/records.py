@@ -1,0 +1,200 @@
+"""Keuangan, tugas, memori, pengetahuan, riwayat chat, profil, audit. Semua terisolasi per akun."""
+from app.models import db
+
+
+# ---- keuangan ----
+def add_transaction(user_id, keterangan, nominal, kategori="Lainnya", waktu=None):
+    nominal = int(nominal)
+    if not str(keterangan).strip() or not 0 < nominal < 10**13:
+        raise ValueError("Keterangan dan nominal wajib diisi dengan benar.")
+    return db.one("INSERT INTO transaksi (user_id, keterangan, nominal, kategori, waktu) "
+                  "VALUES (%s,%s,%s,%s,COALESCE(%s, now())) RETURNING id, keterangan, nominal, kategori, waktu",
+                  (user_id, str(keterangan).strip()[:300], nominal, (kategori or "Lainnya")[:50], waktu))
+
+
+def transactions(user_id, limit=200):
+    return db.many("SELECT id, keterangan, nominal, kategori, waktu FROM transaksi WHERE user_id=%s "
+                   "ORDER BY waktu DESC, id DESC LIMIT %s", (user_id, limit))
+
+
+def delete_transaction(user_id, item_id) -> bool:
+    return db.execute("DELETE FROM transaksi WHERE id=%s AND user_id=%s", (item_id, user_id)) > 0
+
+
+def finance_summary(user_id, tz="Asia/Jakarta"):
+    cats = db.many("SELECT kategori, SUM(nominal)::bigint AS total FROM transaksi WHERE user_id=%s "
+                   "AND date_trunc('month', waktu AT TIME ZONE %s) = date_trunc('month', now() AT TIME ZONE %s) "
+                   "GROUP BY kategori ORDER BY total DESC", (user_id, tz, tz))
+    months = db.many("SELECT to_char(waktu AT TIME ZONE %s, 'YYYY-MM') AS bulan, SUM(nominal)::bigint AS total "
+                     "FROM transaksi WHERE user_id=%s GROUP BY 1 ORDER BY 1 DESC LIMIT 6", (tz, user_id))
+    return {"bulan_ini": sum(int(c["total"]) for c in cats),
+            "kategori": [{"kategori": c["kategori"], "total": int(c["total"])} for c in cats],
+            "per_bulan": [{"bulan": m["bulan"], "total": int(m["total"])} for m in reversed(months)]}
+
+
+# ---- tugas ----
+def add_task(user_id, judul, deadline_at=None, deskripsi=""):
+    if not str(judul).strip():
+        raise ValueError("Judul tugas wajib diisi.")
+    return db.one("INSERT INTO tugas (user_id, judul, deskripsi, deadline, deadline_at) "
+                  "VALUES (%s,%s,%s,'Belum ditentukan',%s) RETURNING id, judul, deskripsi, deadline, deadline_at, status",
+                  (user_id, str(judul).strip()[:300], str(deskripsi)[:2000], deadline_at))
+
+
+def tasks(user_id, status=None, limit=200):
+    return db.many("SELECT id, judul, deskripsi, deadline, deadline_at, status FROM tugas WHERE user_id=%s "
+                   "AND (%s::text IS NULL OR status = %s) "
+                   "ORDER BY (status='selesai'), deadline_at NULLS LAST, id DESC LIMIT %s",
+                   (user_id, status, status, limit))
+
+
+def set_task_done(user_id, item_id) -> bool:
+    return db.execute("UPDATE tugas SET status='selesai' WHERE id=%s AND user_id=%s", (item_id, user_id)) > 0
+
+
+def delete_task(user_id, item_id) -> bool:
+    return db.execute("DELETE FROM tugas WHERE id=%s AND user_id=%s", (item_id, user_id)) > 0
+
+
+# ---- memori permanen (admin) ----
+def memories():
+    return db.many("SELECT id, kategori, isi FROM memori ORDER BY id DESC LIMIT 100")
+
+
+def add_memory(isi, kategori="Pribadi"):
+    if not str(isi).strip():
+        raise ValueError("Isi memori kosong.")
+    return db.one("INSERT INTO memori (kategori, isi) VALUES (%s,%s) RETURNING id, kategori, isi",
+                  (kategori[:50], str(isi)[:2000]))
+
+
+def delete_memory(item_id) -> bool:
+    return db.execute("DELETE FROM memori WHERE id=%s", (item_id,)) > 0
+
+
+# ---- catatan pribadi (guild_id kosong) ----
+def notes(user_id, query=""):
+    like = f"%{query}%"
+    return db.many("SELECT id, topik, isi, created_at FROM pengetahuan WHERE user_id=%s AND guild_id='' "
+                   "AND (topik ILIKE %s OR isi ILIKE %s) ORDER BY id DESC LIMIT 100", (user_id, like, like))
+
+
+def add_note(user_id, topik, isi):
+    if not str(topik).strip() or not str(isi).strip():
+        raise ValueError("Judul dan isi catatan wajib diisi.")
+    return db.one("INSERT INTO pengetahuan (user_id, topik, isi) VALUES (%s,%s,%s) "
+                  "RETURNING id, topik, isi, created_at", (user_id, topik[:150], str(isi)[:20000]))
+
+
+def delete_note(user_id, item_id) -> bool:
+    return db.execute("DELETE FROM pengetahuan WHERE id=%s AND user_id=%s AND guild_id=''", (item_id, user_id)) > 0
+
+
+# ---- konteks server (hanya bisa bertambah dari Discord) ----
+def add_server_note(guild_id, author_id, author_name, topik, isi):
+    return db.one("INSERT INTO pengetahuan (guild_id, author_discord_id, author_discord_name, topik, isi, sumber) "
+                  "VALUES (%s,%s,%s,%s,%s,'Discord') RETURNING id", (str(guild_id), str(author_id),
+                  author_name[:100], topik[:150], isi[:4000]))
+
+
+def save_message(guild_id, channel_id, message_id, author_id, author_name, content, sent_at=None) -> bool:
+    return db.execute("INSERT INTO guild_messages (message_id, guild_id, channel_id, author_id, author_name, content, created_at) "
+                      "VALUES (%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz, now())) ON CONFLICT (message_id) DO NOTHING",
+                      (str(message_id), str(guild_id), str(channel_id), str(author_id), author_name[:100],
+                       content[:4000], sent_at)) > 0
+
+
+def server_context(guild_ids: list, query: str = "", limit: int = 40):
+    """Catatan, obrolan, dan isi file dari server yang boleh diakses pengguna."""
+    if not guild_ids:
+        return []
+    words = [w for w in query.lower().split() if len(w) > 2][:6]
+    patterns = [f"%{w}%" for w in words] or ["%"]
+    return db.many("""
+      SELECT * FROM (
+        SELECT 'catatan:' || id AS ref, guild_id, author_discord_name AS penulis, topik || ': ' || isi AS teks,
+               created_at AT TIME ZONE 'UTC' AS waktu FROM pengetahuan WHERE guild_id = ANY(%s)
+        UNION ALL
+        SELECT 'pesan:' || message_id, guild_id, author_name, content, created_at
+          FROM guild_messages WHERE guild_id = ANY(%s)
+        UNION ALL
+        SELECT 'file:' || a.id, a.guild_id, u.display_name, a.nama_file || ': ' || left(a.extracted_text, 1500),
+               a.created_at AT TIME ZONE 'UTC' FROM arsip_file a JOIN users u ON u.id = a.user_id
+         WHERE a.guild_id = ANY(%s) AND a.source = 'discord_chat' AND NOT a.is_deleted AND a.status = 'ready'
+      ) t WHERE teks ILIKE ANY(%s) ORDER BY waktu DESC LIMIT %s
+    """, (list(guild_ids), list(guild_ids), list(guild_ids), patterns, limit))
+
+
+def delete_server_item(guild_ids, ref: str) -> bool:
+    kind, _, key = ref.partition(":")
+    if kind == "catatan" and key.isdigit():
+        return db.execute("DELETE FROM pengetahuan WHERE id=%s AND guild_id = ANY(%s)", (int(key), list(guild_ids))) > 0
+    if kind == "pesan":
+        return db.execute("DELETE FROM guild_messages WHERE message_id=%s AND guild_id = ANY(%s)",
+                          (key, list(guild_ids))) > 0
+    if kind == "file" and key.isdigit():   # hanya dicabut dari konteks server; file tetap ada
+        return db.execute("UPDATE arsip_file SET guild_id='' WHERE id=%s AND guild_id = ANY(%s)",
+                          (int(key), list(guild_ids))) > 0
+    return False
+
+
+def all_guild_ids() -> list:
+    return [r["guild_id"] for r in db.many("SELECT DISTINCT guild_id FROM user_discord_guilds")]
+
+
+# ---- riwayat chat ----
+def history(key, limit=14):
+    rows = db.many("SELECT role, username, pesan, created_at FROM riwayat_chat WHERE channel_key=%s "
+                   "ORDER BY id DESC LIMIT %s", (key, limit))
+    return rows[::-1]
+
+
+def add_history(key, role, pesan, username="", user_id=""):
+    db.execute("INSERT INTO riwayat_chat (channel_key, role, pesan, username, user_id) VALUES (%s,%s,%s,%s,%s)",
+               (key, role, pesan[:8000], username[:100], str(user_id)))
+
+
+def clear_history(key):
+    db.execute("DELETE FROM riwayat_chat WHERE channel_key=%s", (key,))
+
+
+# ---- profil ----
+def profile(account_id):
+    return db.many("SELECT kategori, fakta FROM profil_user WHERE account_id=%s ORDER BY id DESC LIMIT 25",
+                   (account_id,))
+
+
+def add_profile(account_id, fakta, kategori="Umum", username=""):
+    db.execute("INSERT INTO profil_user (platform, user_id, account_id, username, kategori, fakta) "
+               "VALUES ('akun',%s,%s,%s,%s,%s)",
+               (str(account_id), account_id, username[:100], kategori[:50], fakta[:1000]))
+
+
+# ---- keamanan ----
+def audit(user_id, action, detail=""):
+    db.execute("INSERT INTO audit_log (user_id, action, detail) VALUES (%s,%s,%s)", (user_id, action, detail[:300]))
+
+
+def audit_list(limit=200):
+    return db.many("SELECT a.action, a.detail, a.created_at, u.display_name FROM audit_log a "
+                   "LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT %s", (limit,))
+
+
+def allow(key: str, limit: int, seconds: int) -> bool:
+    """Rate limit sederhana berbasis database (serverless tidak punya memori bersama)."""
+    db.execute("DELETE FROM rate_hits WHERE key=%s AND at < now() - make_interval(secs => %s)", (key, seconds))
+    row = db.one("SELECT COUNT(*)::int AS n FROM rate_hits WHERE key=%s", (key,))
+    if row["n"] >= limit:
+        return False
+    db.execute("INSERT INTO rate_hits (key) VALUES (%s)", (key,))
+    return True
+
+
+def setting(key, default=""):
+    row = db.one("SELECT value FROM app_settings WHERE key=%s", (key,))
+    return row["value"] if row else default
+
+
+def set_setting(key, value):
+    db.execute("INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+               (key, str(value)))
