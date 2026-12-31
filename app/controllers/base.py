@@ -2,6 +2,7 @@
 import json
 
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from app.models import users
@@ -66,7 +67,7 @@ def endpoint(handler, auth: str = ""):
                 not_found()
         return handler(ctx)
 
-    async def view(request):
+    async def view(request: Request):
         ctx = Ctx(request, await request.body())
         try:
             result = await run_in_threadpool(work, ctx)
