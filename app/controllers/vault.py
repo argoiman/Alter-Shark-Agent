@@ -1,0 +1,101 @@
+from urllib.parse import quote
+
+from starlette.responses import StreamingResponse
+
+from app import config
+from app.controllers.base import HttpError, not_found
+from app.models import files, records, users
+from app.services import files_service, security
+
+
+def _public(row: dict) -> dict:
+    out = {k: row[k] for k in ("id", "nama_file", "tipe_file", "ukuran_kb", "source", "created_at", "deskripsi")}
+    out["is_deleted"] = bool(row["is_deleted"] or row["owner_removed"])
+    out["di_server"] = row["source"] == "discord_chat" and bool(row["guild_id"])
+    return out
+
+
+def listing(ctx):
+    return {"items": [_public(r) for r in files.mine(ctx.user["id"], ctx.query.get("q", ""))],
+            "chunk_bytes": config.CHUNK_BYTES, "max_bytes": config.MAX_FILE_BYTES}
+
+
+def begin(ctx):
+    try:
+        size = int(ctx.data.get("size") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Ukuran file tidak valid.")
+    return {"id": files_service.begin(ctx.user["id"], ctx.text("name", 200), size, ctx.text("mime", 120))}
+
+
+def chunk(ctx):
+    files_service.add_chunk(ctx.user["id"], ctx.params["id"], ctx.params["seq"], ctx.raw)
+    return {"ok": True}
+
+
+def complete(ctx):
+    row = files_service.complete(ctx.user["id"], ctx.params["id"])
+    records.audit(ctx.user["id"], "upload_file", row["nama_file"])
+    return {"item": _public(row)}
+
+
+def _own(ctx) -> dict:
+    row = files.owned(ctx.user["id"], ctx.params["id"])
+    if not row:
+        not_found()
+    return row
+
+
+def update(ctx):
+    row, d = _own(ctx), ctx.data
+    name = ctx.text("name", 200) or None
+    description = str(d["deskripsi"]) if "deskripsi" in d else None
+    files_service.rename(row, name, description)
+    records.audit(ctx.user["id"], "ubah_file", str(row["id"]))
+    return {"item": _public(files.get(row["id"]))}
+
+
+def describe(ctx):
+    row = _own(ctx)
+    if not records.allow(f"desk:{ctx.user['id']}", 15, 60):
+        raise HttpError(429, "Kebanyakan permintaan. Tunggu sebentar.")
+    text = files_service.describe(row["nama_file"], row["extracted_text"], row["keterangan"])
+    if not text:
+        raise ValueError("Isi file ini tidak terbaca atau AI sedang tidak bisa. Isi deskripsi manual saja.")
+    files.update(row["id"], description=text)
+    return {"item": _public(files.get(row["id"]))}
+
+
+def delete(ctx):
+    row = _own(ctx)
+    message = files_service.remove_own(row)
+    records.audit(ctx.user["id"], "hapus_file", row["nama_file"])
+    return {"message": message}
+
+
+def link(ctx):
+    row = files.get(ctx.params["id"])
+    if not files_service.can_download(ctx.user, row):
+        not_found()
+    records.audit(ctx.user["id"], "buka_file", str(row["id"]))
+    return {"path": f"/api/download?t={security.sign_download(row['id'])}"}
+
+
+def download(ctx):
+    file_id = security.read_download(ctx.query.get("t", ""))
+    row = files.get(file_id) if file_id else None
+    if not row or row["status"] != "ready":
+        not_found()
+    return StreamingResponse(files_service.chunks(row), media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['nama_file'])}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+
+
+def audit(ctx):
+    """Admin melihat semua; owner server melihat file yang dikirim di servernya; lainnya 404."""
+    if ctx.user["role"] == "admin":
+        return {"items": [{**r, "is_deleted": r["is_deleted"] or r["owner_removed"]} for r in files.audit()]}
+    owned = [g["guild_id"] for g in users.guilds(ctx.user["id"]) if g["is_owner"]]
+    if not owned:
+        not_found()
+    return {"items": [{**r, "is_deleted": False} for r in files.audit(owned)]}
