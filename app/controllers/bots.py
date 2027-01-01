@@ -128,6 +128,8 @@ def briefing(ctx):
         lines.append(f"- {t['judul']}: {timeutil.format_waktu(t['deadline_at'], tz) or t['deadline']}{late}")
     money = records.finance_summary(boss["id"], tz)
     lines.append(f"\nPengeluaran bulan ini: Rp{money['bulan_ini']:,}".replace(",", "."))
+    lines.append(f"Pemasukan bulan ini: Rp{money['masuk_bulan_ini']:,}".replace(",", "."))
+    lines.append(f"Saldo: Rp{money['saldo']:,}".replace(",", "."))
     city = config.env("DEFAULT_CITY")
     if city:
         weather = web_search.cek_cuaca(city)

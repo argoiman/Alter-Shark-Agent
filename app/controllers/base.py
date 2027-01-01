@@ -1,5 +1,6 @@
 """Fondasi controller: baca request, cek hak akses, jalankan di thread, balas JSON."""
 import json
+import time
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -67,10 +68,12 @@ def endpoint(handler, auth: str = ""):
                 not_found()
         return handler(ctx)
 
-    async def view(request: Request): 
+    async def view(request: Request):
+        start = time.monotonic()
         ctx = Ctx(request, await request.body())
         try:
             result = await run_in_threadpool(work, ctx)
+            print(f"[waktu] {request.method} {request.url.path} {(time.monotonic() - start) * 1000:.0f}ms")
         except HttpError as e:
             return Json({"detail": e.message}, e.status)
         except LookupError:

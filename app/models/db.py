@@ -1,4 +1,6 @@
 """Koneksi Neon PostgreSQL dan migrasi skema. Migrasi hanya menambah, tidak menghapus data."""
+import threading
+import time
 from contextlib import contextmanager
 
 import psycopg2
@@ -6,13 +8,74 @@ from psycopg2.extras import RealDictCursor
 
 from app import config
 
-SCHEMA_VERSION = "9.1"
+SCHEMA_VERSION = "9.2"
 _ready = False
+
+
+# Koneksi dipakai ulang antar query: membuka koneksi baru tiap query adalah sumber lambat utama.
+_idle: list = []
+_lock = threading.Lock()
+MAX_IDLE = 5
+PING_AFTER = 30     # Neon menidurkan database; koneksi yang lama diam dicek dulu
+
+
+def _connect():
+    return psycopg2.connect(config.require("DATABASE_URL"), connect_timeout=10)
+
+
+def _alive(conn) -> bool:
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
+def _close(conn):
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def _borrow():
+    while True:
+        with _lock:
+            conn, used = _idle.pop() if _idle else (None, 0)
+        if conn is None:
+            conn = _connect()
+            conn.autocommit = True      # satu query = satu perjalanan, tanpa BEGIN/COMMIT
+            return conn
+        if not conn.closed and (time.monotonic() - used < PING_AFTER or _alive(conn)):
+            return conn
+        _close(conn)
+
+
+def _give_back(conn):
+    with _lock:
+        if not conn.closed and len(_idle) < MAX_IDLE:
+            _idle.append((conn, time.monotonic()))
+            return
+    _close(conn)
 
 
 @contextmanager
 def _conn():
-    conn = psycopg2.connect(config.require("DATABASE_URL"))
+    conn = _borrow()
+    try:
+        yield conn
+    except Exception:
+        _close(conn)        # jangan pakai lagi koneksi yang bermasalah
+        raise
+    else:
+        _give_back(conn)
+
+
+@contextmanager
+def _transaction():
+    """Khusus migrasi skema: semua perintah berhasil bersama atau batal bersama."""
+    conn = _connect()
     try:
         yield conn
         conn.commit()
@@ -53,7 +116,7 @@ def ensure_schema():
     global _ready
     if _ready:
         return
-    with _conn() as conn:
+    with _transaction() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SELECT to_regclass('public.app_settings') IS NOT NULL AS ada")
             if cur.fetchone()["ada"]:
@@ -108,6 +171,9 @@ ALTER TABLE transaksi ADD COLUMN IF NOT EXISTS user_id INTEGER;
 ALTER TABLE transaksi ADD COLUMN IF NOT EXISTS waktu TIMESTAMPTZ;
 UPDATE transaksi SET waktu = created_at AT TIME ZONE 'UTC' WHERE waktu IS NULL;
 ALTER TABLE transaksi ALTER COLUMN waktu SET DEFAULT now();
+ALTER TABLE transaksi ADD COLUMN IF NOT EXISTS jenis VARCHAR(10) NOT NULL DEFAULT 'keluar';
+CREATE INDEX IF NOT EXISTS idx_transaksi_user ON transaksi (user_id, waktu DESC);
+CREATE INDEX IF NOT EXISTS idx_tugas_user ON tugas (user_id);
 
 CREATE TABLE IF NOT EXISTS tugas (
   id SERIAL PRIMARY KEY, user_id INTEGER, judul TEXT NOT NULL, deskripsi TEXT DEFAULT '',

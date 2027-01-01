@@ -23,9 +23,10 @@ PUBLIC = [
 ]
 
 PRIVATE = [
-    _spec("catat_transaksi", "Catat pengeluaran. waktu format YYYY-MM-DDTHH:MM, kosongkan jika baru terjadi.",
-          {"keterangan": S, "nominal": I, "kategori": S, "waktu": S}, ["keterangan", "nominal"]),
-    _spec("ringkasan_keuangan", "Ringkasan dan daftar pengeluaran pengguna."),
+    _spec("catat_transaksi", "Catat pemasukan atau pengeluaran. waktu format YYYY-MM-DDTHH:MM, kosongkan jika baru terjadi.",
+          {"keterangan": S, "nominal": I, "kategori": S, "waktu": S,
+           "jenis": {"type": "string", "enum": ["masuk", "keluar"]}}, ["keterangan", "nominal", "jenis"]),
+    _spec("ringkasan_keuangan", "Saldo, ringkasan, dan daftar pemasukan serta pengeluaran pengguna."),
     _spec("tambah_tugas", "Tambah tugas/jadwal. deadline WAJIB format YYYY-MM-DDTHH:MM atau kosong.",
           {"judul": S, "deadline": S, "deskripsi": S}, ["judul"]),
     _spec("daftar_tugas", "Daftar tugas pengguna."),
@@ -99,7 +100,8 @@ def _run(name, a, ctx):
                     "pesan": f"Tanyakan: jam {jam} itu pagi atau sore/malam? Jangan simpan dulu."}
     if name == "catat_transaksi":
         when = timeutil.parse_lokal(a["waktu"], tz) if a.get("waktu") else None
-        row = records.add_transaction(uid, a["keterangan"], a["nominal"], a.get("kategori"), when)
+        row = records.add_transaction(uid, a["keterangan"], a["nominal"], a.get("kategori"), when,
+                                      a.get("jenis"))
         row["waktu"] = timeutil.format_waktu(row["waktu"], tz)
         return row
     if name == "ringkasan_keuangan":

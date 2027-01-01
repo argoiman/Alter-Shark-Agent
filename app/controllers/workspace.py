@@ -1,6 +1,6 @@
 """Ringkasan, chat, keuangan, tugas, catatan, konteks server, memori, spreadsheet."""
 from app.controllers.base import HttpError, not_found
-from app.models import files, records, users
+from app.models import records, users
 from app.services import agent, sheets_service, timeutil
 
 
@@ -19,9 +19,10 @@ def _task(row, tz):
 def overview(ctx):
     uid, tz = ctx.user["id"], _tz(ctx)
     pending = records.tasks(uid, "pending")
+    total = records.counts(uid)
     return {"keuangan": records.finance_summary(uid, tz), "tugas_pending": len(pending),
             "tugas_terdekat": [_task(t, tz) for t in pending[:5]],
-            "jumlah_file": len(files.mine(uid, limit=1000)), "jumlah_catatan": len(records.notes(uid))}
+            "jumlah_file": total["file"], "jumlah_catatan": total["catatan"]}
 
 
 # ---- chat ----
@@ -58,7 +59,8 @@ def finance_add(ctx):
     except (TypeError, ValueError):
         raise ValueError("Nominal harus angka.")
     when = timeutil.parse_lokal(d["waktu"], tz) if d.get("waktu") else None
-    row = records.add_transaction(ctx.user["id"], ctx.text("keterangan", 300), nominal, ctx.text("kategori", 50), when)
+    row = records.add_transaction(ctx.user["id"], ctx.text("keterangan", 300), nominal, ctx.text("kategori", 50), when,
+                                  ctx.text("jenis", 10))
     return {"item": _tx(row, tz)}
 
 

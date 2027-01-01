@@ -3,17 +3,22 @@ from app.models import db
 
 
 # ---- keuangan ----
-def add_transaction(user_id, keterangan, nominal, kategori="Lainnya", waktu=None):
+def add_transaction(user_id, keterangan, nominal, kategori="Lainnya", waktu=None, jenis="keluar"):
     nominal = int(nominal)
+    jenis = (jenis or "keluar").lower()
     if not str(keterangan).strip() or not 0 < nominal < 10**13:
         raise ValueError("Keterangan dan nominal wajib diisi dengan benar.")
-    return db.one("INSERT INTO transaksi (user_id, keterangan, nominal, kategori, waktu) "
-                  "VALUES (%s,%s,%s,%s,COALESCE(%s, now())) RETURNING id, keterangan, nominal, kategori, waktu",
-                  (user_id, str(keterangan).strip()[:300], nominal, (kategori or "Lainnya")[:50], waktu))
+    if jenis not in ("masuk", "keluar"):
+        raise ValueError("Jenis harus pemasukan atau pengeluaran.")
+    return db.one("INSERT INTO transaksi (user_id, keterangan, nominal, kategori, waktu, jenis) "
+                  "VALUES (%s,%s,%s,%s,COALESCE(%s, now()),%s) "
+                  "RETURNING id, keterangan, nominal, kategori, waktu, jenis",
+                  (user_id, str(keterangan).strip()[:300], nominal,
+                   (str(kategori or "").strip() or "Lainnya")[:50], waktu, jenis))
 
 
 def transactions(user_id, limit=200):
-    return db.many("SELECT id, keterangan, nominal, kategori, waktu FROM transaksi WHERE user_id=%s "
+    return db.many("SELECT id, keterangan, nominal, kategori, waktu, jenis FROM transaksi WHERE user_id=%s "
                    "ORDER BY waktu DESC, id DESC LIMIT %s", (user_id, limit))
 
 
@@ -22,14 +27,30 @@ def delete_transaction(user_id, item_id) -> bool:
 
 
 def finance_summary(user_id, tz="Asia/Jakarta"):
-    cats = db.many("SELECT kategori, SUM(nominal)::bigint AS total FROM transaksi WHERE user_id=%s "
-                   "AND date_trunc('month', waktu AT TIME ZONE %s) = date_trunc('month', now() AT TIME ZONE %s) "
-                   "GROUP BY kategori ORDER BY total DESC", (user_id, tz, tz))
-    months = db.many("SELECT to_char(waktu AT TIME ZONE %s, 'YYYY-MM') AS bulan, SUM(nominal)::bigint AS total "
-                     "FROM transaksi WHERE user_id=%s GROUP BY 1 ORDER BY 1 DESC LIMIT 6", (tz, user_id))
-    return {"bulan_ini": sum(int(c["total"]) for c in cats),
-            "kategori": [{"kategori": c["kategori"], "total": int(c["total"])} for c in cats],
-            "per_bulan": [{"bulan": m["bulan"], "total": int(m["total"])} for m in reversed(months)]}
+    """Satu query: total per bulan, jenis, dan kategori. Sisanya dihitung di sini."""
+    rows = db.many("SELECT to_char(waktu AT TIME ZONE %s, 'YYYY-MM') AS bulan, jenis, kategori, "
+                   "SUM(nominal)::bigint AS total, "
+                   "to_char(now() AT TIME ZONE %s, 'YYYY-MM') AS sekarang "
+                   "FROM transaksi WHERE user_id=%s GROUP BY 1,2,3", (tz, tz, user_id))
+    month = {"masuk": 0, "keluar": 0}
+    months, cats, saldo = {}, {}, 0
+    for row in rows:
+        total, jenis = int(row["total"]), row["jenis"]
+        saldo += total if jenis == "masuk" else -total
+        months.setdefault(row["bulan"], {"masuk": 0, "keluar": 0})[jenis] += total
+        if row["bulan"] == row["sekarang"]:
+            month[jenis] += total
+            if jenis == "keluar":
+                cats[row["kategori"]] = cats.get(row["kategori"], 0) + total
+    return {"bulan_ini": month["keluar"], "masuk_bulan_ini": month["masuk"], "saldo": saldo,
+            "kategori": [{"kategori": k, "total": v} for k, v in sorted(cats.items(), key=lambda x: -x[1])],
+            "per_bulan": [{"bulan": k, **months[k]} for k in sorted(months)[-6:]]}
+
+
+def counts(user_id) -> dict:
+    return db.one("SELECT (SELECT COUNT(*) FROM arsip_file WHERE user_id=%s AND NOT is_deleted "
+                  "AND status='ready') AS file, (SELECT COUNT(*) FROM pengetahuan WHERE user_id=%s "
+                  "AND guild_id='') AS catatan", (user_id, user_id))
 
 
 # ---- tugas ----
