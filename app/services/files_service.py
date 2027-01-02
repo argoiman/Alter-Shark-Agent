@@ -145,14 +145,9 @@ def purge(row: dict) -> bool:
 
 
 def remove_own(row: dict) -> str:
-    """Pemilik menghapus file dari vaultnya."""
-    if row["source"] == "discord_chat" and row["guild_id"]:
-        files.hide_from_owner(row["id"])
-        return ("Dihapus dari vault lu. Salinan yang sudah dikirim ke server tetap ada di konteks server; "
-                "cuma owner atau admin yang bisa menghapusnya.")
-    if purge(row):
-        return "File dihapus permanen."
-    return "File dihapus. Salinan lama tidak bisa dibersihkan otomatis, minta admin membersihkannya."
+    """Pemilik menghapus: hilang total dari database, termasuk dari konteks server."""
+    purge(row)
+    return "File dihapus permanen."
 
 
 # ---- unduh ----

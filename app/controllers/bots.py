@@ -6,7 +6,7 @@ from starlette.background import BackgroundTask
 from app import config
 from app.controllers.base import HttpError, Json, not_found
 from app.models import db, records, users
-from app.services import chat_session, discord_bot, security, telegram_bot, timeutil, web_search
+from app.services import chat_session, discord_bot, discord_guilds, security, telegram_bot, timeutil, web_search
 from app.views import discord_commands as view
 
 
@@ -114,6 +114,11 @@ def briefing(ctx):
     if not secret or not security.same(ctx.headers.get("authorization", ""), f"Bearer {secret}"):
         not_found()
     boss = users.admin()
+    for user in users.with_discord()[:60]:       # cabut akses yang keluar server atau ganti peran
+        try:
+            discord_guilds.sync(user)
+        except Exception as e:
+            print(f"[sinkron harian] {e}")
     chat_id = config.env("TELEGRAM_ADMIN_ID") or records.setting("telegram_admin_id")
     chat_session.sweep()
     if not chat_id:

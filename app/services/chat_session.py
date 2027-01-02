@@ -160,6 +160,7 @@ def on_message(msg: dict, bot_id: str):
     extra = ("" if verdict == "ya" else
              f"Pesan terakhir belum tentu ditujukan ke lu. Kalau itu obrolan antar teman, balas persis {agent.SKIP}. "
              f"Kalau ragu, balas {agent.SKIP}.")
-    answer = agent.ask({"user": user, "public": True, "guild_id": row["guild_id"]}, text, key, extra=extra)
+    answer = agent.ask({"user": user, "public": True, "guild_id": row["guild_id"], "channel_id": row["channel_id"],
+                        "message_id": msg["id"]}, text, key, extra=extra)
     if answer != agent.SKIP:
         discord_api.send(row["channel_id"], answer, msg["id"])

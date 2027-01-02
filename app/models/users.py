@@ -211,6 +211,10 @@ def set_timezone(user_id: int, tz: str):
 
 
 # ---- server & hapus akun ----
+def with_discord() -> list:
+    return db.many(f"SELECT {PUBLIC} FROM users WHERE discord_user_id IS NOT NULL AND is_active ORDER BY id")
+
+
 def remove_guild(user_id: int, guild_id: str):
     db.execute("DELETE FROM user_discord_guilds WHERE user_id=%s AND guild_id=%s", (user_id, str(guild_id)))
 
@@ -220,6 +224,7 @@ def erase(user_id: int):
     keys = [f"user:{user_id}"] + [f"room:{r['id']}" for r in
                                    db.many("SELECT id FROM chat_rooms WHERE user_id=%s", (user_id,))]
     db.execute("DELETE FROM riwayat_chat WHERE channel_key = ANY(%s)", (keys,))
+    db.execute("DELETE FROM chat_summaries WHERE channel_key = ANY(%s)", (keys,))
     for sql in ("DELETE FROM chat_rooms WHERE user_id=%s", "DELETE FROM transaksi WHERE user_id=%s",
                 "DELETE FROM tugas WHERE user_id=%s", "DELETE FROM pengetahuan WHERE user_id=%s AND guild_id=''",
                 "DELETE FROM profil_user WHERE account_id=%s", "DELETE FROM user_sheets WHERE user_id=%s",

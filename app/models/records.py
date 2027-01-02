@@ -41,12 +41,27 @@ def update_transaction(user_id, item_id, keterangan=None, nominal=None, kategori
                   (keterangan, nominal, kategori, jenis, waktu, item_id, user_id))
 
 
-def find_transactions(user_id, query="", since=None, until=None, limit=50):
+def find_transactions(user_id, query="", since=None, until=None, limit=50, offset=0):
     words = [f"%{w}%" for w in (query or "").split()[:6]] or ["%"]
     return db.many("SELECT id, keterangan, nominal, kategori, waktu, jenis FROM transaksi WHERE user_id=%s "
                    "AND (keterangan || ' ' || kategori) ILIKE ANY(%s) "
                    "AND (%s::timestamptz IS NULL OR waktu >= %s) AND (%s::timestamptz IS NULL OR waktu <= %s) "
-                   "ORDER BY waktu DESC, id DESC LIMIT %s", (user_id, words, since, since, until, until, limit))
+                   "ORDER BY waktu DESC, id DESC LIMIT %s OFFSET %s",
+                   (user_id, words, since, since, until, until, limit, offset))
+
+
+def transaction_stats(user_id, query="", since=None, until=None):
+    """Jumlah dan total dihitung database, mencakup semua baris."""
+    words = [f"%{w}%" for w in (query or "").split()[:6]] or ["%"]
+    return db.many("SELECT jenis, kategori, COUNT(*)::int AS jumlah, SUM(nominal)::bigint AS total FROM transaksi "
+                   "WHERE user_id=%s AND (keterangan || ' ' || kategori) ILIKE ANY(%s) "
+                   "AND (%s::timestamptz IS NULL OR waktu >= %s) AND (%s::timestamptz IS NULL OR waktu <= %s) "
+                   "GROUP BY 1,2 ORDER BY 4 DESC", (user_id, words, since, since, until, until))
+
+
+def all_transactions(user_id):
+    return db.many("SELECT keterangan, nominal, kategori, waktu, jenis FROM transaksi WHERE user_id=%s "
+                   "ORDER BY waktu, id", (user_id,))
 
 
 def delete_transaction(user_id, item_id) -> bool:
@@ -89,11 +104,11 @@ def add_task(user_id, judul, deadline_at=None, deskripsi=""):
                   (user_id, str(judul).strip()[:300], str(deskripsi)[:2000], deadline_at))
 
 
-def tasks(user_id, status=None, limit=200):
+def tasks(user_id, status=None, limit=200, offset=0):
     return db.many("SELECT id, judul, deskripsi, deadline, deadline_at, status FROM tugas WHERE user_id=%s "
                    "AND (%s::text IS NULL OR status = %s) "
-                   "ORDER BY (status='selesai'), deadline_at NULLS LAST, id DESC LIMIT %s",
-                   (user_id, status, status, limit))
+                   "ORDER BY (status='selesai'), deadline_at NULLS LAST, id DESC LIMIT %s OFFSET %s",
+                   (user_id, status, status, limit, offset))
 
 
 def set_task_done(user_id, item_id) -> bool:
@@ -145,6 +160,11 @@ def notes(user_id, query=""):
         if rows or len(words) < 2:
             break
     return rows
+
+
+def note(user_id, item_id):
+    return db.one("SELECT id, topik, isi, created_at FROM pengetahuan WHERE id=%s AND user_id=%s AND guild_id=''",
+                  (item_id, user_id))
 
 
 def add_note(user_id, topik, isi):
@@ -214,7 +234,8 @@ def delete_server_item(guild_ids, ref: str) -> bool:
 
 
 def server_file(guild_ids, file_id):
-    return db.one("SELECT id, owner_removed FROM arsip_file WHERE id=%s AND guild_id = ANY(%s)",
+    return db.one("SELECT a.id, u.deleted_at IS NOT NULL AS tanpa_pemilik FROM arsip_file a "
+                  "LEFT JOIN users u ON u.id = a.user_id WHERE a.id=%s AND a.guild_id = ANY(%s)",
                   (file_id, list(guild_ids)))
 
 
@@ -240,6 +261,34 @@ def add_history(key, role, pesan, username="", user_id=""):
 
 def clear_history(key):
     db.execute("DELETE FROM riwayat_chat WHERE channel_key=%s", (key,))
+    db.execute("DELETE FROM chat_summaries WHERE channel_key=%s", (key,))
+
+
+def summary(key) -> dict:
+    return db.one("SELECT ringkasan, upto_id FROM chat_summaries WHERE channel_key=%s", (key,)) or {
+        "ringkasan": "", "upto_id": 0}
+
+
+def save_summary(key, text, upto_id):
+    db.execute("INSERT INTO chat_summaries (channel_key, ringkasan, upto_id) VALUES (%s,%s,%s) ON CONFLICT "
+               "(channel_key) DO UPDATE SET ringkasan=EXCLUDED.ringkasan, upto_id=EXCLUDED.upto_id",
+               (key, text, upto_id))
+
+
+def unsummarized(key, after_id) -> int:
+    return db.one("SELECT COUNT(*)::int AS n FROM riwayat_chat WHERE channel_key=%s AND id > %s",
+                  (key, after_id))["n"]
+
+
+def oldest(key, after_id, limit):
+    return db.many("SELECT id, role, username, pesan, created_at FROM riwayat_chat WHERE channel_key=%s "
+                   "AND id > %s ORDER BY id LIMIT %s", (key, after_id, limit))
+
+
+def channel_messages(channel_id, skip_id="", limit=40):
+    rows = db.many("SELECT author_name, content, created_at FROM guild_messages WHERE channel_id=%s "
+                   "AND message_id <> %s ORDER BY created_at DESC LIMIT %s", (str(channel_id), str(skip_id), limit))
+    return rows[::-1]
 
 
 # ---- profil ----

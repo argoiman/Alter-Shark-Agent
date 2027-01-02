@@ -91,6 +91,28 @@ def download(ctx):
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
+# Hanya jenis yang aman dirender. HTML dan SVG sengaja tidak ada: tampil sebagai teks saja.
+MEDIA = {"png": ("image", "image/png"), "jpg": ("image", "image/jpeg"), "jpeg": ("image", "image/jpeg"),
+         "gif": ("image", "image/gif"), "webp": ("image", "image/webp"), "mp4": ("video", "video/mp4"),
+         "webm": ("video", "video/webm"), "mp3": ("audio", "audio/mpeg"), "ogg": ("audio", "audio/ogg"),
+         "wav": ("audio", "audio/wav"), "m4a": ("audio", "audio/mp4"), "pdf": ("pdf", "application/pdf")}
+
+
+def preview(ctx):
+    row = files.get(ctx.params["id"])
+    if not files_service.can_download(ctx.user, row):
+        not_found()
+    records.audit(ctx.user["id"], "pratinjau_file", str(row["id"]))
+    ext = row["nama_file"].rsplit(".", 1)[-1].lower() if "." in row["nama_file"] else ""
+    kind, mime = MEDIA.get(ext, ("", ""))
+    text = (row["extracted_text"] or "")[:30000]
+    if not kind:
+        kind = "text" if text else "none"
+    out = {"nama": row["nama_file"], "kind": kind, "mime": mime, "text": text,
+           "path": f"/api/download?t={security.sign_download(row['id'])}"}
+    return out
+
+
 def audit(ctx):
     """Admin melihat semua; owner server melihat file yang dikirim di servernya; lainnya 404."""
     if ctx.user["role"] == "admin":

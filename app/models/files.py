@@ -59,11 +59,6 @@ def search_text(user_id, query, limit=5):
             for r in mine(user_id, query, limit)]
 
 
-def hide_from_owner(file_id):
-    """File yang sudah dibagikan ke server: hilang dari vault pengirim, tetap di konteks server."""
-    db.execute("UPDATE arsip_file SET owner_removed=TRUE, deleted_at=now() WHERE id=%s", (file_id,))
-
-
 def drop(file_id):
     db.execute("DELETE FROM arsip_file WHERE id=%s", (file_id,))
 

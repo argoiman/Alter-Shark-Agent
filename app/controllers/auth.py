@@ -168,8 +168,8 @@ def delete_account(ctx):
     _check_old(ctx)
     uid = ctx.user["id"]
     for row in files.of_user(uid):
-        if not row["owner_removed"] and not row["is_deleted"] or not row["guild_id"]:
-            files_service.remove_own(row)
+        if not (row["source"] == "discord_chat" and row["guild_id"]):    # yang dikirim ke server tetap ada
+            files_service.purge(row)
     records.audit(uid, "hapus_akun")
     users.erase(uid)
     return {"ok": True}

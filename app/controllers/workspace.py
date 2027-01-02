@@ -1,7 +1,7 @@
 """Ringkasan, ruang obrolan, keuangan, tugas, catatan, konteks server, memori, spreadsheet."""
 from app.controllers.base import HttpError, not_found
 from app.models import files, records, rooms, users
-from app.services import agent, files_service, sheets_service, timeutil
+from app.services import agent, files_service, sheets_service, suggestions, timeutil
 
 
 def _tz(ctx):
@@ -58,7 +58,8 @@ def _room_id(value):
 def chat_history(ctx):
     room, tz = rooms.get(ctx.user["id"], _room_id(ctx.query.get("room"))), _tz(ctx)
     return {"items": [{"role": r["role"], "pesan": r["pesan"], "waktu_label": timeutil.format_waktu(r["created_at"], tz)}
-                      for r in records.history(rooms.key(room), 200)]}
+                      for r in records.history(rooms.key(room), 200)],
+            "saran": suggestions.current(ctx.user, room)}
 
 
 def chat_send(ctx):
@@ -68,12 +69,16 @@ def chat_send(ctx):
     room = rooms.get(ctx.user["id"], _room_id(ctx.data.get("room")))
     if not records.allow(f"web:{ctx.user['id']}", 20, 60):
         raise HttpError(429, "Kebanyakan permintaan. Tunggu sebentar.")
-    return {"jawaban": agent.ask({"user": ctx.user, "public": False, "guild_id": "", "room": room}, message,
-                                 rooms.key(room))}
+    talk = {"user": ctx.user, "public": False, "guild_id": "", "room": room, "suggest": True}
+    answer = agent.ask(talk, message, rooms.key(room))
+    rooms.set_suggestions(room["id"], talk.get("suggestions") or [])
+    return {"jawaban": answer, "saran": suggestions.current(ctx.user, rooms.get(ctx.user["id"], room["id"]))}
 
 
 def chat_reset(ctx):
-    records.clear_history(rooms.key(rooms.get(ctx.user["id"], _room_id(ctx.data.get("room")))))
+    room = rooms.get(ctx.user["id"], _room_id(ctx.data.get("room")))
+    records.clear_history(rooms.key(room))
+    rooms.set_suggestions(room["id"], [])
     return {"ok": True}
 
 
@@ -82,6 +87,11 @@ def finance_list(ctx):
     tz = _tz(ctx)
     return {"items": [_tx(r, tz) for r in records.transactions(ctx.user["id"])],
             "ringkasan": records.finance_summary(ctx.user["id"], tz)}
+
+
+def finance_export(ctx):
+    tz = _tz(ctx)
+    return {"items": [_tx(r, tz) for r in records.all_transactions(ctx.user["id"])]}
 
 
 def finance_add(ctx):
@@ -194,7 +204,7 @@ def server_delete(ctx):
         row = records.server_file(scope, int(key))
         if not row:
             not_found()
-        if row["owner_removed"]:            # pengirim sudah membuangnya: sekarang hapus permanen
+        if row["tanpa_pemilik"]:            # akun pengirim sudah dihapus: tidak ada lagi yang menyimpan
             files_service.purge(files.get(row["id"]))
         else:                               # pengirim masih menyimpannya di vault pribadi
             records.detach_server_file(row["id"])
@@ -221,11 +231,18 @@ def memory_delete(ctx):
 
 # ---- spreadsheet ----
 def sheet_list(ctx):
-    return {"items": sheets_service.listing(ctx.user["id"])}
+    return {"items": sheets_service.listing(ctx.user["id"]), "service_email": sheets_service.service_email()}
 
 
 def sheet_add(ctx):
     return {"item": sheets_service.register(ctx.user["id"], ctx.text("url", 500), ctx.text("nama", 150))}
+
+
+def sheet_rename(ctx):
+    row = sheets_service.rename(ctx.user["id"], ctx.params["id"], ctx.text("name", 150))
+    if not row:
+        not_found()
+    return {"item": row}
 
 
 def sheet_delete(ctx):

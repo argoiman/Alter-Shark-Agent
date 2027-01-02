@@ -8,7 +8,7 @@ from psycopg2.extras import RealDictCursor
 
 from app import config
 
-SCHEMA_VERSION = "9.3"
+SCHEMA_VERSION = "9.4"
 _ready = False
 
 
@@ -285,4 +285,11 @@ CREATE TABLE IF NOT EXISTS chat_rooms (
   name VARCHAR(60) NOT NULL, topic VARCHAR(300) DEFAULT '', is_default BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT now());
 CREATE UNIQUE INDEX IF NOT EXISTS idx_room_default ON chat_rooms (user_id) WHERE is_default;
+
+-- Tahap 3
+ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS saran TEXT DEFAULT '';
+CREATE TABLE IF NOT EXISTS chat_summaries (
+  channel_key VARCHAR(120) PRIMARY KEY, ringkasan TEXT NOT NULL, upto_id INTEGER NOT NULL);
+-- File yang sudah dihapus pengguna tidak disimpan lagi di database
+DELETE FROM arsip_file WHERE is_deleted OR owner_removed;
 """
