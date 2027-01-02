@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from app.models import users
+from app.services import ops
 
 NOT_FOUND = "Data atau halaman yang dicari tidak ada."
 
@@ -82,6 +83,7 @@ def endpoint(handler, auth: str = ""):
             return Json({"detail": str(e)}, 400)
         except Exception as e:
             print(f"[{request.url.path}] {type(e).__name__}: {e}")
+            await run_in_threadpool(ops.report, request.url.path, e)
             return Json({"detail": "Server sedang bermasalah."}, 500)
         if isinstance(result, Response):
             return result

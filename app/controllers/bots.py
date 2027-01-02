@@ -4,9 +4,9 @@ import json
 from starlette.background import BackgroundTask
 
 from app import config
-from app.controllers.base import HttpError, Json, not_found
+from app.controllers.base import HttpError, not_found
 from app.models import db, records, users
-from app.services import chat_session, discord_bot, discord_guilds, security, telegram_bot, timeutil, web_search
+from app.services import chat_session, discord_bot, discord_guilds, reminders, security, telegram_bot
 from app.views import discord_commands as view
 
 
@@ -81,6 +81,7 @@ def daemon_ready(ctx):
 def daemon_tick(ctx):
     _internal(ctx)
     chat_session.sweep()
+    reminders.run_due()          # cadangan kalau QStash tidak dipakai atau terlambat
     return _channels()
 
 
@@ -108,8 +109,15 @@ def setup(ctx):
     return result
 
 
+def reminder_hook(ctx):
+    """Dipanggil Upstash QStash tepat pada waktu pengingat."""
+    if not config.env("APP_SECRET") or not security.same(ctx.headers.get("x-hook-key", ""), reminders.hook_key()):
+        not_found()
+    return {"terkirim": reminders.run_due()}
+
+
 def briefing(ctx):
-    """Ringkasan pagi ke Telegram admin (dipicu Vercel Cron)."""
+    """Tugas harian (Vercel Cron): sinkron akses, pengingat, dan ringkasan pagi."""
     secret = config.env("CRON_SECRET")
     if not secret or not security.same(ctx.headers.get("authorization", ""), f"Bearer {secret}"):
         not_found()
@@ -119,27 +127,15 @@ def briefing(ctx):
             discord_guilds.sync(user)
         except Exception as e:
             print(f"[sinkron harian] {e}")
-    chat_id = config.env("TELEGRAM_ADMIN_ID") or records.setting("telegram_admin_id")
     chat_session.sweep()
-    if not chat_id:
-        return Json({"sent": False, "reason": "Admin belum pernah chat ke bot."})
-    tz = boss["timezone"] or "Asia/Jakarta"
-    today = timeutil.sekarang(tz)
-    lines = [f"Pagi! Ringkasan {timeutil.format_waktu(today, tz)}", ""]
-    tasks = records.tasks(boss["id"], "pending")
-    lines.append(f"Tugas belum selesai: {len(tasks)}")
-    for t in tasks[:8]:
-        late = " (LEWAT)" if t["deadline_at"] and t["deadline_at"] < today else ""
-        lines.append(f"- {t['judul']}: {timeutil.format_waktu(t['deadline_at'], tz) or t['deadline']}{late}")
-    money = records.finance_summary(boss["id"], tz)
-    lines.append(f"\nPengeluaran bulan ini: Rp{money['bulan_ini']:,}".replace(",", "."))
-    lines.append(f"Pemasukan bulan ini: Rp{money['masuk_bulan_ini']:,}".replace(",", "."))
-    lines.append(f"Saldo: Rp{money['saldo']:,}".replace(",", "."))
-    city = config.env("DEFAULT_CITY")
-    if city:
-        weather = web_search.cek_cuaca(city)
-        if weather.get("status") == "berhasil" and weather.get("prakiraan_harian"):
-            day = weather["prakiraan_harian"][0]
-            lines.append(f"Cuaca {city}: {day['kondisi']}, peluang hujan {day['peluang_hujan_persen']}%")
-    telegram_bot.send(chat_id, "\n".join(lines))
-    return {"sent": True}
+    due, queued = reminders.run_due(), reminders.sweep()
+    sent = 0
+    people = {u["id"]: u for u in users.subscribers()}
+    people[boss["id"]] = users.get(boss["id"])          # admin selalu dapat ringkasan
+    for user in list(people.values())[:60]:
+        try:
+            reminders.deliver(user, reminders.briefing_text(user))
+            sent += 1
+        except Exception as e:
+            print(f"[ringkasan] {type(e).__name__}: {e}")
+    return {"ringkasan": sent, "pengingat": due, "dijadwalkan": queued}

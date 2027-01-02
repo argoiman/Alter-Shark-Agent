@@ -1,7 +1,7 @@
 """Ringkasan, ruang obrolan, keuangan, tugas, catatan, konteks server, memori, spreadsheet."""
 from app.controllers.base import HttpError, not_found
 from app.models import files, records, rooms, users
-from app.services import agent, files_service, sheets_service, suggestions, timeutil
+from app.services import agent, files_service, reminders, sheets_service, suggestions, timeutil
 
 
 def _tz(ctx):
@@ -103,7 +103,7 @@ def finance_add(ctx):
     when = timeutil.parse_lokal(d["waktu"], tz) if d.get("waktu") else None
     row = records.add_transaction(ctx.user["id"], ctx.text("keterangan", 300), nominal, ctx.text("kategori", 50), when,
                                   ctx.text("jenis", 10))
-    return {"item": _tx(row, tz)}
+    return {"item": _tx(row, tz), "peringatan": reminders.check_budgets(ctx.user)}
 
 
 def finance_update(ctx):
@@ -117,7 +117,7 @@ def finance_update(ctx):
                                      d.get("kategori"), d.get("jenis"), when)
     if not row:
         not_found()
-    return {"item": _tx(row, tz)}
+    return {"item": _tx(row, tz), "peringatan": reminders.check_budgets(ctx.user)}
 
 
 def finance_delete(ctx):
@@ -135,6 +135,7 @@ def task_add(ctx):
     tz = _tz(ctx)
     when = timeutil.parse_lokal(ctx.data["deadline"], tz) if ctx.data.get("deadline") else None
     row = records.add_task(ctx.user["id"], ctx.text("judul", 300), when, ctx.text("deskripsi", 2000))
+    reminders.apply_task(ctx.user, row, ctx.data.get("ingatkan"))
     return {"item": _task(row, tz)}
 
 
@@ -145,18 +146,21 @@ def task_update(ctx):
                               d.get("status"), clear_deadline="deadline" in d and not d.get("deadline"))
     if not row:
         not_found()
+    reminders.apply_task(ctx.user, row, d.get("ingatkan"))
     return {"item": _task(row, tz)}
 
 
 def task_done(ctx):
     if not records.set_task_done(ctx.user["id"], ctx.params["id"]):
         not_found()
+    reminders.forget_task(ctx.user, ctx.params["id"])
     return {"ok": True}
 
 
 def task_delete(ctx):
     if not records.delete_task(ctx.user["id"], ctx.params["id"]):
         not_found()
+    reminders.forget_task(ctx.user, ctx.params["id"])
     return {"ok": True}
 
 

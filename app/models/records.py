@@ -100,12 +100,12 @@ def add_task(user_id, judul, deadline_at=None, deskripsi=""):
     if not str(judul).strip():
         raise ValueError("Judul tugas wajib diisi.")
     return db.one("INSERT INTO tugas (user_id, judul, deskripsi, deadline, deadline_at) "
-                  "VALUES (%s,%s,%s,'Belum ditentukan',%s) RETURNING id, judul, deskripsi, deadline, deadline_at, status",
+                  "VALUES (%s,%s,%s,'Belum ditentukan',%s) RETURNING id, judul, deskripsi, deadline, deadline_at, status, ingatkan",
                   (user_id, str(judul).strip()[:300], str(deskripsi)[:2000], deadline_at))
 
 
 def tasks(user_id, status=None, limit=200, offset=0):
-    return db.many("SELECT id, judul, deskripsi, deadline, deadline_at, status FROM tugas WHERE user_id=%s "
+    return db.many("SELECT id, judul, deskripsi, deadline, deadline_at, status, ingatkan FROM tugas WHERE user_id=%s "
                    "AND (%s::text IS NULL OR status = %s) "
                    "ORDER BY (status='selesai'), deadline_at NULLS LAST, id DESC LIMIT %s OFFSET %s",
                    (user_id, status, status, limit, offset))
@@ -124,10 +124,14 @@ def update_task(user_id, item_id, judul=None, deskripsi=None, deadline_at=None, 
     return db.one("UPDATE tugas SET judul=COALESCE(%s,judul), deskripsi=COALESCE(%s,deskripsi), "
                   "status=COALESCE(%s,status), deadline_at=CASE WHEN %s THEN NULL ELSE COALESCE(%s,deadline_at) END, "
                   "deadline=CASE WHEN %s OR %s::timestamptz IS NOT NULL THEN 'Belum ditentukan' ELSE deadline END "
-                  "WHERE id=%s AND user_id=%s RETURNING id, judul, deskripsi, deadline, deadline_at, status",
+                  "WHERE id=%s AND user_id=%s RETURNING id, judul, deskripsi, deadline, deadline_at, status, ingatkan",
                   (None if judul is None else str(judul).strip()[:300],
                    None if deskripsi is None else str(deskripsi)[:2000], status or None, clear_deadline, deadline_at,
                    clear_deadline, deadline_at, item_id, user_id))
+
+
+def set_task_reminder(user_id, item_id, value):
+    db.execute("UPDATE tugas SET ingatkan=%s WHERE id=%s AND user_id=%s", (value, item_id, user_id))
 
 
 def delete_task(user_id, item_id) -> bool:

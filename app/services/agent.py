@@ -5,7 +5,7 @@ from datetime import timezone
 
 from app import config
 from app.models import records, rooms
-from app.services import llm, sheets_service, timeutil, tools
+from app.services import llm, ops, sheets_service, timeutil, tools
 
 SKIP = "[DIAM]"
 MAX_STEPS = 6
@@ -20,6 +20,7 @@ PERSONA = (
     "perhatian, atau basa-basi nanya balik. Kalau topiknya serius, sedih, atau darurat, atau pengguna minta "
     "berhenti bercanda, jawab serius. Gaya bicara tidak boleh mengurangi kerja: semua permintaan yang sesuai hak "
     "akses tetap dikerjakan sampai beres.")
+LIMIT_TEXT = "Jatah ngobrol AI lu hari ini udah habis. Besok bisa lagi; data dan menu lain tetap bisa dipakai."
 MAINTENANCE = "Mohon maaf, AI-nya sedang dalam pemeliharaan. Coba lagi beberapa saat lagi ya."
 _STAMP = re.compile(r"^\s*\[(?:Senin|Selasa|Rabu|Kamis|Jumat|Sabtu|Minggu),[^\]]*\]\s*")
 
@@ -148,6 +149,8 @@ def split_suggestions(answer: str):
 
 def ask(ctx: dict, message: str, key: str, save_user: bool = True, extra: str = "") -> str:
     """ctx: {user, public, guild_id, room?, channel_id?, suggest?}. Saran balasan ditaruh di ctx['suggestions']."""
+    if not ops.consume(ctx["user"]):
+        return SKIP if SKIP in extra else LIMIT_TEXT
     result = ctx
     ctx = {**ctx, "message": message, "urls": set(re.findall(r"https?://[^\s<>\"']+", message))}
     if not ctx["public"] and not ctx.get("room"):

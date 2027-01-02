@@ -67,6 +67,10 @@ def handle(update: dict):
                 send(chat_id, agent.ask(ctx, caption, key, extra=extra))
             else:
                 send(chat_id, f"Tersimpan di vault: {row['nama_file']} (#{row['id']})")
+        elif caption in ("/start", "/help"):
+            send(chat_id, "Gw siap. Langsung ketik aja, misalnya:\n- catat makan 20rb\n- ingetin gw besok jam 7 pagi "
+                          "bayar kos\n- jadwal kuliah gw hari ini\n\nKirim foto, dokumen, audio, atau video buat "
+                          "disimpan ke vault.\n/reset = hapus riwayat obrolan di sini.")
         elif caption == "/reset":
             records.clear_history(key)
             send(chat_id, "Riwayat obrolan dihapus.")

@@ -1,3 +1,4 @@
+import re
 from urllib.parse import quote
 
 from starlette.responses import StreamingResponse
@@ -11,6 +12,7 @@ from app.services import files_service, security
 def _public(row: dict) -> dict:
     out = {k: row[k] for k in ("id", "nama_file", "tipe_file", "ukuran_kb", "source", "created_at", "deskripsi")}
     out["is_deleted"] = bool(row["is_deleted"] or row["owner_removed"])
+    out["punya_thumb"] = bool(row.get("punya_thumb"))
     out["di_server"] = row["source"] == "discord_chat" and bool(row["guild_id"])
     return out
 
@@ -71,6 +73,24 @@ def delete(ctx):
     message = files_service.remove_own(row)
     records.audit(ctx.user["id"], "hapus_file", row["nama_file"])
     return {"message": message}
+
+
+def thumb_list(ctx):
+    ids = [int(x) for x in ctx.query.get("ids", "").split(",") if x.isdigit()][:40]
+    return {"items": files.thumbs(ctx.user["id"], ids)}
+
+
+def thumb_save(ctx):
+    row, value = _own(ctx), str(ctx.data.get("thumb") or "")
+    if len(value) > 40000 or not re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}", value):
+        raise ValueError("Pratinjau tidak valid.")
+    files.set_thumb(row["id"], value)
+    return {"ok": True}
+
+
+def source(ctx):
+    """Tautan isi file milik sendiri, dipakai untuk membuat pratinjau (tidak dicatat sebagai 'dibuka')."""
+    return {"path": f"/api/download?t={security.sign_download(_own(ctx)['id'])}"}
 
 
 def link(ctx):

@@ -36,7 +36,7 @@ def profile_of(user: dict) -> dict:
     return {"id": user["id"], "username": user["username"] or "", "email": user["email"] or "",
             "discord_username": user["discord_username"] if user["discord_user_id"] else "",
             "display_name": user["display_name"], "role": user["role"], "timezone": user["timezone"],
-            "has_password": user["has_password"], "servers": guilds,
+            "has_password": user["has_password"], "servers": guilds, "briefing": user["briefing"], "kota": user["kota"],
             "is_server_owner": any(g["is_owner"] for g in guilds)}
 
 
@@ -115,20 +115,26 @@ def reset_password(ctx):
 
 
 def bind_discord(ctx):
-    ticket = _ticket(ctx)
+    """Hubungkan atau ganti Discord. Mengganti yang sudah terpasang butuh password."""
     me = ctx.user
+    if me["discord_user_id"]:
+        _limit(ctx, "cred")
+        _check_old(ctx)
+    ticket = _ticket(ctx)
+    changing = bool(me["discord_user_id"]) and me["discord_user_id"] != ticket["discord_user_id"]
+    if changing and me["role"] == "admin":
+        raise ValueError("Discord akun admin tidak bisa diganti dari web.")
     other = users.by_discord(ticket["discord_user_id"])
+    if other and other["id"] != me["id"] and (other["email"] or other["has_password"]):
+        raise ValueError("Discord itu sudah terhubung ke akun lain.")
+    if changing:                                  # akses server dari Discord lama ikut dicabut
+        for guild in users.guilds(me["id"]):
+            users.remove_guild(me["id"], guild["guild_id"])
     if other and other["id"] != me["id"]:
-        if other["email"] or other["has_password"]:
-            raise ValueError("Discord itu sudah terhubung ke akun lain.")
-        if me["discord_user_id"]:
-            raise ValueError("Akun ini sudah terhubung ke Discord lain.")
         users.merge(other["id"], me["id"])
-    elif me["discord_user_id"] and me["discord_user_id"] != ticket["discord_user_id"]:
-        raise ValueError("Akun ini sudah terhubung ke Discord lain.")
     users.bind_discord(me["id"], ticket["discord_user_id"], ticket["discord_username"])
     users.add_guild(me["id"], ticket["guild_id"], ticket["guild_name"], ticket["is_owner"])
-    records.audit(me["id"], "binding_discord")
+    records.audit(me["id"], "ganti_discord" if changing else "binding_discord")
     return {"user": profile_of(users.get(me["id"]))}
 
 
@@ -142,13 +148,11 @@ def set_credentials(ctx):
     """Ubah username, Gmail, dan/atau password dari Profil."""
     _limit(ctx, "cred")
     username = _username(ctx)
-    email = ctx.text("email", 200).lower()
     current = ctx.user["email"] or ""
-    if current and email != current:
-        raise ValueError("Gmail yang sudah terpasang tidak bisa diganti dari sini.")
+    email = ctx.text("email", 200).lower() if "email" in ctx.data else current
     if email:
         _email(email)
-    elif not ctx.user["discord_user_id"]:
+    elif current or not ctx.user["discord_user_id"]:
         raise ValueError("Gmail wajib diisi.")
     password = _password(ctx) if ctx.data.get("password") or not ctx.user["has_password"] else None
     _check_old(ctx)

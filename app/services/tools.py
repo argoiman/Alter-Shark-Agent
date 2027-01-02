@@ -3,7 +3,8 @@ import json
 import re
 
 from app.models import files, records, rooms, users
-from app.services import files_service, security, sheets_service, timeutil, web_page, web_search
+from app.models import planner
+from app.services import files_service, reminders, security, sheets_service, timeutil, web_page, web_search
 from app import config
 
 
@@ -29,8 +30,9 @@ PRIVATE = [
           {"keterangan": S, "nominal": I, "kategori": S, "waktu": S,
            "jenis": {"type": "string", "enum": ["masuk", "keluar"]}}, ["keterangan", "nominal", "jenis"]),
     _spec("ringkasan_keuangan", "Saldo, ringkasan, dan daftar pemasukan serta pengeluaran pengguna."),
-    _spec("tambah_tugas", "Tambah tugas/jadwal. deadline WAJIB format YYYY-MM-DDTHH:MM atau kosong.",
-          {"judul": S, "deadline": S, "deskripsi": S}, ["judul"]),
+    _spec("tambah_tugas", "Tambah tugas. deadline WAJIB format YYYY-MM-DDTHH:MM atau kosong. ingatkan opsional: "
+          "gabungan h1 (sehari sebelum), j1 (sejam sebelum), tepat (saat tenggat), pisahkan koma.",
+          {"judul": S, "deadline": S, "deskripsi": S, "ingatkan": S}, ["judul"]),
     _spec("daftar_tugas", "Daftar tugas pengguna, 100 per halaman.", {"halaman": I}),
     _spec("selesaikan_tugas", "Tandai tugas selesai.", {"id": I}, ["id"]),
     _spec("simpan_catatan", "Simpan catatan atau materi pribadi.", {"topik": S, "isi": S}, ["topik", "isi"]),
@@ -52,7 +54,7 @@ PRIVATE = [
            "jenis": {"type": "string", "enum": ["masuk", "keluar"]}}, ["id"]),
     _spec("hapus_transaksi", "Hapus transaksi. Butuh persetujuan pengguna.", {"id": I, "konfirmasi": B}, ["id"]),
     _spec("ubah_tugas", "Ubah tugas. Isi hanya kolom yang berubah. deadline format YYYY-MM-DDTHH:MM.",
-          {"id": I, "judul": S, "deadline": S, "deskripsi": S,
+          {"id": I, "judul": S, "deadline": S, "deskripsi": S, "ingatkan": S,
            "status": {"type": "string", "enum": ["pending", "selesai"]}}, ["id"]),
     _spec("hapus_tugas", "Hapus tugas. Butuh persetujuan pengguna.", {"id": I, "konfirmasi": B}, ["id"]),
     _spec("ubah_catatan", "Ubah judul atau isi catatan pribadi.", {"id": I, "topik": S, "isi": S}, ["id"]),
@@ -73,6 +75,30 @@ PRIVATE = [
           {"id": I, "tab": S, "baris": I, "konfirmasi": B}, ["id", "baris"]),
 ]
 
+PLANNER = [
+    _spec("buat_pengingat", "Buat pengingat. waktu format YYYY-MM-DDTHH:MM (untuk yang berulang, waktu pertama).",
+          {"judul": S, "waktu": S, "ulang": {"type": "string", "enum": list(reminders.ULANG)}}, ["judul", "waktu"]),
+    _spec("daftar_pengingat", "Daftar pengingat aktif."),
+    _spec("hapus_pengingat", "Hapus pengingat. Butuh persetujuan pengguna.", {"id": I, "konfirmasi": B}, ["id"]),
+    _spec("tambah_jadwal", "Tambah jadwal kuliah mingguan. mulai/selesai format HH:MM (24 jam). ingatkan = menit "
+          "sebelum mulai (-1 tanpa pengingat, bawaan 30).",
+          {"hari": {"type": "string", "enum": reminders.HARI}, "mulai": S, "selesai": S, "matkul": S, "ruang": S,
+           "ingatkan": I}, ["hari", "mulai", "matkul"]),
+    _spec("daftar_jadwal", "Jadwal kuliah pengguna."),
+    _spec("hapus_jadwal", "Hapus satu jadwal kuliah. Butuh persetujuan pengguna.", {"id": I, "konfirmasi": B}, ["id"]),
+    _spec("atur_anggaran", "Atur batas pengeluaran bulanan. kategori kosong = total semua. batas 0 = hapus.",
+          {"kategori": S, "batas": I}, ["batas"]),
+    _spec("daftar_anggaran", "Anggaran bulan ini beserta yang sudah terpakai."),
+    _spec("catat_utang", "Catat utang/piutang. arah 'saya' = pengguna berutang ke nama itu, 'dia' = nama itu berutang "
+          "ke pengguna. Untuk patungan, panggil sekali per orang. jatuh_tempo YYYY-MM-DD.",
+          {"nama": S, "nominal": I, "arah": {"type": "string", "enum": ["saya", "dia"]}, "keterangan": S,
+           "jatuh_tempo": S}, ["nama", "nominal", "arah"]),
+    _spec("daftar_utang", "Utang dan piutang yang belum lunas."),
+    _spec("lunasi_utang", "Tandai utang/piutang lunas.", {"id": I}, ["id"]),
+    _spec("atur_ringkasan_pagi", "Nyalakan/matikan ringkasan pagi lewat DM, dan atur kota cuaca.",
+          {"aktif": B, "kota": S}, ["aktif"]),
+]
+
 ADMIN = [
     _spec("simpan_memori", "Simpan memori permanen admin.", {"isi": S, "kategori": S}, ["isi"]),
     _spec("hapus_memori", "Hapus memori permanen.", {"id": I}, ["id"]),
@@ -84,7 +110,7 @@ _SETUJU = re.compile(r"\b(ya|iya|yoi|y|lanjut|oke|ok|gas|yakin|setuju|konfirmasi
 def specs(ctx: dict) -> list:
     if ctx["public"]:
         return PUBLIC
-    return PUBLIC + PRIVATE + (ADMIN if ctx["user"]["role"] == "admin" else [])
+    return PUBLIC + PRIVATE + PLANNER + (ADMIN if ctx["user"]["role"] == "admin" else [])
 
 
 def guild_scope(ctx) -> list:
@@ -147,9 +173,9 @@ def _run(name, a, ctx):
     tz = user.get("timezone") or "Asia/Jakarta"
     confirmed = bool(a.get("konfirmasi")) and bool(_SETUJU.search(ctx.get("message", "")))
 
-    if name in ("tambah_tugas", "catat_transaksi"):
+    if name in ("tambah_tugas", "catat_transaksi", "buat_pengingat", "tambah_jadwal"):
         jam = timeutil.jam_ambigu(ctx.get("message", ""))
-        if jam and (a.get("deadline") or a.get("waktu")):
+        if jam and (a.get("deadline") or a.get("waktu") or a.get("mulai")):
             return {"status": "butuh_konfirmasi",
                     "pesan": f"Tanyakan: jam {jam} itu pagi atau sore/malam? Jangan simpan dulu."}
     if name == "catat_transaksi":
@@ -157,6 +183,7 @@ def _run(name, a, ctx):
         row = records.add_transaction(uid, a["keterangan"], a["nominal"], a.get("kategori"), when,
                                       a.get("jenis"))
         row["waktu"] = timeutil.format_waktu(row["waktu"], tz)
+        row["peringatan_anggaran"] = reminders.check_budgets(user)
         return row
     if name == "ringkasan_keuangan":
         rows = records.transactions(uid, 40)
@@ -199,6 +226,7 @@ def _run(name, a, ctx):
                                   a.get("status"))
         if not row:
             return _found(False)
+        reminders.apply_task(user, row, a.get("ingatkan"))
         row["deadline"] = timeutil.format_waktu(row.pop("deadline_at"), tz) or row["deadline"]
         return row
     if name == "ubah_catatan":
@@ -209,6 +237,8 @@ def _run(name, a, ctx):
             return _MINTA
         remove = {"hapus_transaksi": records.delete_transaction, "hapus_tugas": records.delete_task,
                   "hapus_catatan": records.delete_note}[name]
+        if name == "hapus_tugas":
+            reminders.forget_task(user, int(a["id"]))
         return _found(remove(uid, int(a["id"])))
     if name in ("ubah_file", "hapus_file"):
         row = files.owned(uid, int(a["id"]))
@@ -226,6 +256,7 @@ def _run(name, a, ctx):
     if name == "tambah_tugas":
         when = timeutil.parse_lokal(a["deadline"], tz) if a.get("deadline") else None
         row = records.add_task(uid, a["judul"], when, a.get("deskripsi", ""))
+        reminders.apply_task(user, row, a.get("ingatkan"))
         row["deadline"] = timeutil.format_waktu(row.pop("deadline_at"), tz) or "Belum ditentukan"
         return row
     if name == "daftar_tugas":
@@ -234,7 +265,10 @@ def _run(name, a, ctx):
             r["deadline"] = timeutil.format_waktu(r.pop("deadline_at"), tz) or r["deadline"]
         return rows
     if name == "selesaikan_tugas":
-        return {"status": "berhasil" if records.set_task_done(uid, int(a["id"])) else "tidak ditemukan"}
+        done = records.set_task_done(uid, int(a["id"]))
+        if done:
+            reminders.forget_task(user, int(a["id"]))
+        return _found(done)
     if name == "simpan_catatan":
         return records.add_note(uid, a["topik"], a["isi"])
     if name == "cari_catatan":
@@ -264,6 +298,37 @@ def _run(name, a, ctx):
         return sheets_service.update(uid, a["id"], a.get("tab", ""), a["perubahan"], confirmed)
     if name == "hapus_baris_sheet":
         return sheets_service.delete_row(uid, a["id"], a.get("tab", ""), a["baris"], confirmed)
+    if name == "buat_pengingat":
+        row = reminders.create(user, a["judul"], timeutil.parse_lokal(a["waktu"], tz), a.get("ulang") or "sekali")
+        return {**row, "waktu": timeutil.format_waktu(row["waktu"], tz)}
+    if name == "daftar_pengingat":
+        return _when(planner.reminders(uid), tz, "waktu")
+    if name == "hapus_pengingat":
+        return _found(planner.delete_reminder(uid, int(a["id"]))) if confirmed else _MINTA
+    if name == "tambah_jadwal":
+        row = reminders.add_class(user, a["hari"], a["mulai"], a.get("selesai"), a["matkul"], a.get("ruang", ""),
+                                  a.get("ingatkan", 30))
+        return {**row, "hari": reminders.HARI[row["hari"]]}
+    if name == "daftar_jadwal":
+        return [{**c, "hari": reminders.HARI[c["hari"]]} for c in planner.classes(uid)]
+    if name == "hapus_jadwal":
+        return _found(reminders.delete_class(user, int(a["id"]))) if confirmed else _MINTA
+    if name == "atur_anggaran":
+        planner.set_budget(uid, str(a.get("kategori") or "").strip(), int(a["batas"]))
+        reminders.check_budgets(user)
+        return {"status": "berhasil", "anggaran": reminders.budget_status(user)}
+    if name == "daftar_anggaran":
+        return reminders.budget_status(user)
+    if name == "catat_utang":
+        return reminders.add_debt(user, a["nama"], a["nominal"], a["arah"], a.get("keterangan", ""),
+                                  a.get("jatuh_tempo", ""))
+    if name == "daftar_utang":
+        return planner.debts(uid)
+    if name == "lunasi_utang":
+        return _found(reminders.close_debt(user, int(a["id"])))
+    if name == "atur_ringkasan_pagi":
+        users.set_briefing(uid, a["aktif"], a.get("kota"))
+        return {"status": "berhasil"}
     if name == "simpan_memori":
         return records.add_memory(a["isi"], a.get("kategori", "Pribadi"))
     if name == "hapus_memori":

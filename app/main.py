@@ -4,7 +4,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 
 from app import config
-from app.controllers import auth, bots, vault, workspace as w
+from app.controllers import admin, auth, bots, planner as pl, vault, workspace as w
 from app.controllers.base import Json, endpoint
 
 app = FastAPI(title="Alter Shark", docs_url=None, redoc_url=None, openapi_url=None)
@@ -59,6 +59,29 @@ ROUTES = [
     ("POST", "/api/sheets", w.sheet_add, "user"),
     ("POST", "/api/sheets/{id:int}", w.sheet_rename, "user"),
     ("DELETE", "/api/sheets/{id:int}", w.sheet_delete, "user"),
+    ("GET", "/api/reminders", pl.reminder_list, "user"),
+    ("POST", "/api/reminders", pl.reminder_add, "user"),
+    ("DELETE", "/api/reminders/{id:int}", pl.reminder_delete, "user"),
+    ("POST", "/api/briefing", pl.briefing_save, "user"),
+    ("GET", "/api/inbox", pl.inbox, "user"),
+    ("POST", "/api/inbox/read", pl.inbox_read, "user"),
+    ("GET", "/api/schedule", pl.class_list, "user"),
+    ("POST", "/api/schedule", pl.class_add, "user"),
+    ("DELETE", "/api/schedule/{id:int}", pl.class_delete, "user"),
+    ("GET", "/api/finance/plan", pl.money_plan, "user"),
+    ("POST", "/api/finance/budget", pl.budget_save, "user"),
+    ("POST", "/api/finance/debts", pl.debt_add, "user"),
+    ("POST", "/api/finance/debts/{id:int}/paid", pl.debt_paid, "user"),
+    ("DELETE", "/api/finance/debts/{id:int}", pl.debt_delete, "user"),
+    ("POST", "/api/finance/receipt", pl.receipt, "user"),
+    ("GET", "/api/export", admin.export, "user"),
+    ("GET", "/api/admin/status", admin.status, "admin"),
+    ("GET", "/api/admin/usage", admin.usage, "admin"),
+    ("POST", "/api/admin/limit/{id:int}", admin.set_limit, "admin"),
+    ("POST", "/api/admin/announce", admin.announce, "admin"),
+    ("GET", "/api/vault/thumbs", vault.thumb_list, "user"),
+    ("POST", "/api/vault/{id:int}/thumb", vault.thumb_save, "user"),
+    ("GET", "/api/vault/{id:int}/source", vault.source, "user"),
     ("GET", "/api/vault", vault.listing, "user"),
     ("POST", "/api/vault", vault.begin, "user"),
     ("POST", "/api/vault/{id:int}/part/{seq:int}", vault.chunk, "user"),
@@ -85,6 +108,7 @@ ROUTES = [
     ("POST", "/internal/discord/message", bots.daemon_message, ""),
     ("GET", "/api/setup", bots.setup, ""),
     ("GET", "/api/cron/briefing", bots.briefing, ""),
+    ("POST", "/api/hooks/reminders", bots.reminder_hook, ""),
 ]
 
 app.add_api_route("/", root, methods=["GET"])

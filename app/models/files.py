@@ -46,7 +46,7 @@ def mine(user_id, query="", limit=100):
     words = [f"%{w}%" for w in (query or "").split()[:6]] or ["%"]
     hay = "(nama_file || ' ' || COALESCE(deskripsi,'') || ' ' || COALESCE(keterangan,'') || ' ' || COALESCE(extracted_text,''))"
     for mode in ("ALL", "ANY"):
-        rows = db.many(f"SELECT {COLS} FROM arsip_file WHERE {MILIK} AND {hay} ILIKE {mode}(%s) "
+        rows = db.many(f"SELECT {COLS}, (thumb <> '') AS punya_thumb FROM arsip_file WHERE {MILIK} AND {hay} ILIKE {mode}(%s) "
                        "ORDER BY id DESC LIMIT %s", (user_id, words, limit))
         if rows or len(words) < 2:
             break
@@ -76,3 +76,12 @@ def audit(guild_ids=None):
         params.append(list(guild_ids))
     return db.many(f"SELECT {cols}, u.display_name AS pengunggah FROM arsip_file a "
                    f"LEFT JOIN users u ON u.id = a.user_id WHERE {where} ORDER BY a.id DESC LIMIT 500", params)
+
+
+def set_thumb(file_id, thumb):
+    db.execute("UPDATE arsip_file SET thumb=%s WHERE id=%s", (thumb, file_id))
+
+
+def thumbs(user_id, ids: list):
+    return db.many(f"SELECT id, thumb, LEFT(extracted_text, 500) AS cuplikan FROM arsip_file "
+                   f"WHERE {MILIK} AND id = ANY(%s)", (user_id, ids))

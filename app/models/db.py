@@ -8,7 +8,7 @@ from psycopg2.extras import RealDictCursor
 
 from app import config
 
-SCHEMA_VERSION = "9.4"
+SCHEMA_VERSION = "9.5"
 _ready = False
 
 
@@ -292,4 +292,36 @@ CREATE TABLE IF NOT EXISTS chat_summaries (
   channel_key VARCHAR(120) PRIMARY KEY, ringkasan TEXT NOT NULL, upto_id INTEGER NOT NULL);
 -- File yang sudah dihapus pengguna tidak disimpan lagi di database
 DELETE FROM arsip_file WHERE is_deleted OR owner_removed;
+
+-- Tahap 3b: pengingat, jadwal, anggaran, utang, batas pakai, pratinjau
+ALTER TABLE users ADD COLUMN IF NOT EXISTS briefing BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS batas_harian INTEGER;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS kota VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE arsip_file ADD COLUMN IF NOT EXISTS thumb TEXT NOT NULL DEFAULT '';
+ALTER TABLE tugas ADD COLUMN IF NOT EXISTS ingatkan VARCHAR(20) NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS pengingat (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  judul VARCHAR(300) NOT NULL, waktu TIMESTAMPTZ NOT NULL, ulang VARCHAR(10) NOT NULL DEFAULT 'sekali',
+  sumber VARCHAR(10) NOT NULL DEFAULT 'manual', ref_id INTEGER, aktif BOOLEAN NOT NULL DEFAULT TRUE,
+  dijadwalkan BOOLEAN NOT NULL DEFAULT FALSE, tanggal SMALLINT);
+CREATE INDEX IF NOT EXISTS idx_pengingat_waktu ON pengingat (waktu) WHERE aktif;
+CREATE TABLE IF NOT EXISTS jadwal (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  hari SMALLINT NOT NULL, mulai TIME NOT NULL, selesai TIME, matkul VARCHAR(120) NOT NULL,
+  ruang VARCHAR(60) NOT NULL DEFAULT '', ingatkan INTEGER);
+CREATE TABLE IF NOT EXISTS anggaran (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kategori VARCHAR(50) NOT NULL DEFAULT '',
+  batas BIGINT NOT NULL, peringatan VARCHAR(12) NOT NULL DEFAULT '', PRIMARY KEY (user_id, kategori));
+CREATE TABLE IF NOT EXISTS utang (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  nama VARCHAR(80) NOT NULL, nominal BIGINT NOT NULL, arah VARCHAR(5) NOT NULL, keterangan VARCHAR(300) DEFAULT '',
+  jatuh_tempo DATE, lunas BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS notifikasi (
+  id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  teks TEXT NOT NULL, dibaca BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS pemakaian (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, tanggal DATE NOT NULL,
+  jumlah INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, tanggal));
+CREATE TABLE IF NOT EXISTS galat (
+  id SERIAL PRIMARY KEY, tempat VARCHAR(120) NOT NULL, pesan TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now());
 """

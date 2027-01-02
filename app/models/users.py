@@ -2,7 +2,7 @@ from app import config
 from app.models import db
 from app.services import security
 
-_KOLOM = "id, username, email, discord_user_id, discord_username, display_name, role, is_active, timezone"
+_KOLOM = "id, username, email, discord_user_id, discord_username, display_name, role, is_active, timezone, briefing, kota"
 PUBLIC = _KOLOM + ", (password_hash IS NOT NULL) AS has_password"
 
 
@@ -123,6 +123,10 @@ def merge(source_id: int, target_id: int):
     db.execute("INSERT INTO user_discord_guilds (user_id, guild_id, guild_name, is_owner) "
                "SELECT %s, guild_id, guild_name, is_owner FROM user_discord_guilds WHERE user_id=%s "
                "ON CONFLICT (user_id, guild_id) DO NOTHING", (target_id, source_id))
+    for table in ("pengingat", "jadwal", "utang", "notifikasi"):
+        db.execute(f"UPDATE {table} SET user_id=%s WHERE user_id=%s", (target_id, source_id))
+    db.execute("INSERT INTO anggaran (user_id, kategori, batas, peringatan) SELECT %s, kategori, batas, peringatan "
+               "FROM anggaran WHERE user_id=%s ON CONFLICT (user_id, kategori) DO NOTHING", (target_id, source_id))
     db.execute("DELETE FROM users WHERE id=%s", (source_id,))
     if old and old["role"] == "admin":
         db.execute("UPDATE users SET role='admin' WHERE id=%s", (target_id,))
@@ -228,7 +232,24 @@ def erase(user_id: int):
     for sql in ("DELETE FROM chat_rooms WHERE user_id=%s", "DELETE FROM transaksi WHERE user_id=%s",
                 "DELETE FROM tugas WHERE user_id=%s", "DELETE FROM pengetahuan WHERE user_id=%s AND guild_id=''",
                 "DELETE FROM profil_user WHERE account_id=%s", "DELETE FROM user_sheets WHERE user_id=%s",
-                "DELETE FROM user_discord_guilds WHERE user_id=%s", "DELETE FROM web_sessions WHERE user_id=%s"):
+                "DELETE FROM user_discord_guilds WHERE user_id=%s", "DELETE FROM web_sessions WHERE user_id=%s",
+                "DELETE FROM pengingat WHERE user_id=%s", "DELETE FROM jadwal WHERE user_id=%s",
+                "DELETE FROM anggaran WHERE user_id=%s", "DELETE FROM utang WHERE user_id=%s",
+                "DELETE FROM notifikasi WHERE user_id=%s", "DELETE FROM pemakaian WHERE user_id=%s"):
         db.execute(sql, (user_id,))
     db.execute("UPDATE users SET username=NULL, email=NULL, password_hash=NULL, discord_user_id=NULL, "
-               "discord_username='', is_active=FALSE, deleted_at=now() WHERE id=%s AND role <> 'admin'", (user_id,))
+               "discord_username='', briefing=FALSE, kota='', is_active=FALSE, deleted_at=now() WHERE id=%s AND role <> 'admin'", (user_id,))
+
+
+# ---- preferensi ringkasan pagi & batas pakai ----
+def set_briefing(user_id: int, active: bool, city=None):
+    db.execute("UPDATE users SET briefing=%s, kota=COALESCE(%s, kota) WHERE id=%s",
+               (bool(active), None if city is None else str(city).strip()[:60], user_id))
+
+
+def subscribers() -> list:
+    return db.many(f"SELECT {PUBLIC} FROM users WHERE briefing AND is_active AND deleted_at IS NULL ORDER BY id")
+
+
+def set_limit(user_id: int, value):
+    db.execute("UPDATE users SET batas_harian=%s WHERE id=%s", (value, user_id))
